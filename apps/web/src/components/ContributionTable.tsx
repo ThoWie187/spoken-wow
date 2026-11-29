@@ -20,11 +20,14 @@
  * reason to make that crossing at all.
  */
 import { useLang } from "@/components/LangProvider";
+import { useUiText } from "@/components/UiTextProvider";
+import { fill } from "@/lib/site-text/format";
 import { langName, localeHref, type Lang } from "@/lib/lang";
 import { CheckIcon, ChevronDownIcon, CircleAlertIcon, ClockIcon, SearchIcon, WrenchIcon, XIcon, EyeIcon } from "lucide-react";
 import { useRouter } from "next/navigation";
 import { memo, useCallback, useMemo, useRef, useState, type ReactNode } from "react";
 
+import BulkKeepDialog from "@/components/BulkKeepDialog";
 import ClientSelect from "@/components/ClientSelect";
 import { SEARCH_IN_OPTIONS, STAGE_CHIP_OPTIONS, STAGE_LABELS } from "@/components/contribution-chips";
 import FilterChip, { type ChipOption } from "@/components/FilterChip";
@@ -37,6 +40,7 @@ import DropReasons from "@/components/backstage/DropReasons";
 import Panel, { type PanelTone } from "@/components/backstage/Panel";
 import { Chips, Tabs } from "@/components/backstage/Tabs";
 import TokenText from "@/components/backstage/TokenText";
+import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { usePendingPush } from "@/components/usePendingPush";
 import { useLocalDates } from "@/components/useLocalDates";
 import { useSearchBox } from "@/components/useSearchBox";
@@ -115,11 +119,11 @@ export type ContributionRow = Pick<
 export type WaitingSummary = { kind: WaitingKind; title: string; fix: string; count: number; oldest: string; example: string | null }[];
 
 /** The To review groups, in the order the page lists them (page.tsx sorts the queue the same way). */
-const GROUPS: { verdict: Verdict; tone: PanelTone; title: string; description: string }[] = [
-  { verdict: "clean", tone: "good", title: "Looks right", description: "In the page's language, complete, same placeholders as the English line. Skim and keep." },
-  { verdict: "fix", tone: "fix", title: "Needs a small fix", description: "Good text, but something got spelled out for the player who sent it, or a token won't be voiced. Check the fix, then keep it." },
-  { verdict: "look", tone: "info", title: "Needs a look", description: "No English line was found to compare it with. Read it, then keep it or drop it." },
-  { verdict: "drop", tone: "drop", title: "Probably drop", description: "Cut off, not translated, or a placeholder that can't be repaired. A good copy comes back with the next player who sees the line." },
+const GROUPS: { verdict: Verdict; tone: PanelTone }[] = [
+  { verdict: "clean", tone: "good" },
+  { verdict: "fix", tone: "fix" },
+  { verdict: "look", tone: "info" },
+  { verdict: "drop", tone: "drop" },
 ];
 
 const GROUP_ICONS: Record<Verdict, ReactNode> = {
@@ -131,11 +135,11 @@ const GROUP_ICONS: Record<Verdict, ReactNode> = {
 
 /** The orders the database can sort by (query.ts SORT_COLUMNS), as one choice each. */
 const SORT_OPTIONS = [
-  { value: "count:desc", label: "Most sent first" },
-  { value: "filed:desc", label: "Newest first" },
-  { value: "filed:asc", label: "Oldest first" },
-  { value: "count:asc", label: "Fewest sent first" },
-];
+  { value: "count:desc", key: "mostSent" },
+  { value: "filed:desc", key: "newest" },
+  { value: "filed:asc", key: "oldest" },
+  { value: "count:asc", key: "fewestSent" },
+] as const;
 
 /** What a resolve may carry beside the status: the reviewer's edit on an accept, a reason on a reject. */
 type ResolveExtra = { text?: string; reason?: string };
@@ -145,18 +149,16 @@ export type BookChoice = { bookId: string; title: string; pages: number };
 
 /** The datalist the match form's book field offers, rendered once for the whole table. */
 const READABLES_LIST = "contribution-readables";
-const NEW_BOOK = "New book";
-
 /**
  * What the book field may say -> the book it names, or null for a new book. A title more than
  * one book has carries its book's id.
  */
 type BookLabels = ReadonlyMap<string, BookChoice | null>;
 
-function bookLabels(books: readonly BookChoice[]): BookLabels {
-  const titles = new Map<string, number>([[NEW_BOOK, 1]]);
+function bookLabels(books: readonly BookChoice[], newBook: string): BookLabels {
+  const titles = new Map<string, number>([[newBook, 1]]);
   for (const book of books) titles.set(book.title, (titles.get(book.title) ?? 0) + 1);
-  const labels = new Map<string, BookChoice | null>([[NEW_BOOK, null]]);
+  const labels = new Map<string, BookChoice | null>([[newBook, null]]);
   for (const book of books) labels.set(titles.get(book.title)! > 1 ? `${book.title} · #${book.bookId}` : book.title, book);
   return labels;
 }
@@ -164,10 +166,10 @@ function bookLabels(books: readonly BookChoice[]): BookLabels {
 /** What a moderator says a readables row is, as api/contributions/page takes it; null clears it. */
 type MatchAnswer = { lineId: string } | { bookId: string; pageNumber: number } | { newBook: true } | null;
 
-const STATUS_LABELS: Record<ContributionStatus, string> = {
-  new: "New",
-  accepted: "Accepted",
-  rejected: "Rejected",
+const STATUS_KEYS: Record<ContributionStatus, "statusNew" | "statusAccepted" | "statusRejected"> = {
+  new: "statusNew",
+  accepted: "statusAccepted",
+  rejected: "statusRejected",
 };
 
 
@@ -201,7 +203,7 @@ export default function ContributionTable({
   /** This page's rows. */
   initial: ContributionRow[];
   /** Every row the filters match, on any page, with its group -- what "Keep all" and "Drop all" act on. */
-  matching: { id: number; status: ContributionStatus; bulk: boolean; verdict: Verdict }[];
+  matching: { id: number; status: ContributionStatus; bulk: boolean; verdict: Verdict; count: number }[];
   page: number;
   pages: number;
   status: ContributionStatus;
@@ -238,9 +240,13 @@ export default function ContributionTable({
   const { pending, push } = usePendingPush();
   const when = useLocalDates();
   const router = useRouter();
+  const t = useUiText();
   const lang = useLang();
   const roster = useMemo(() => new Roster(rosterData), [rosterData]);
-  const labels = useMemo(() => bookLabels(books), [books]);
+  const labels = useMemo(
+    () => bookLabels(books, t.contributions.newBookChoice),
+    [books, t.contributions.newBookChoice],
+  );
 
   /**
    * What this session resolved, overlaid on the server's rows -- the same shape ReportTable
@@ -327,7 +333,7 @@ export default function ContributionTable({
       const ok = await recordKind(contributionId, option.npcKind as NpcKind);
       setNpcBusy(null);
       if (!ok) {
-        setRefusals(withRefusal(contributionId));
+        setRefusals(withRefusal(contributionId, t.contributions.failed));
         return;
       }
       setNpcOverrides((current) => ({
@@ -370,7 +376,7 @@ export default function ContributionTable({
         | { resolution?: NpcResolution | null; error?: unknown }
         | null;
       if (!response?.ok) {
-        setRefusals(withRefusal(contributionId, body?.error));
+        setRefusals(withRefusal(contributionId, t.contributions.failed, body?.error));
         return;
       }
       setRefusals(withoutRefusal(contributionId));
@@ -400,7 +406,7 @@ export default function ContributionTable({
 
       const body = (await response?.json().catch(() => null)) as { error?: unknown } | null;
       if (!response?.ok) {
-        setRefusals(withRefusal(contributionId, body?.error));
+        setRefusals(withRefusal(contributionId, t.contributions.failed, body?.error));
         return;
       }
       setRefusals(withoutRefusal(contributionId));
@@ -432,7 +438,7 @@ export default function ContributionTable({
       // The route already gives a plain-words reason for needs-speaker and one-way (accept.ts);
       // anything else (bad status, unknown row) degrades the same way this always has.
       const body = await response?.json().catch(() => null);
-      setRefusals(withRefusal(id, body?.error));
+      setRefusals(withRefusal(id, t.contributions.failed, body?.error));
       return false;
     }
     landed(id, next);
@@ -499,9 +505,12 @@ export default function ContributionTable({
             // The bulk reason replaces one this session gave the row before.
             setReasons(({ [id]: _old, ...rest }) => (reason && next === "rejected" ? { ...rest, [id]: reason } : rest));
           } else {
-            const message = typeof (result ? result.error : body?.error) === "string" ? String(result ? result.error : body?.error) : "That didn't go through -- try again.";
+            const message =
+              typeof (result ? result.error : body?.error) === "string"
+                ? String(result ? result.error : body?.error)
+                : t.contributions.failed;
             refused.push({ id, message });
-            setRefusals(withRefusal(id, message));
+            setRefusals(withRefusal(id, t.contributions.failed, message));
           }
         }
         setBulk({ next, done: Math.min(start + chunk.length, ids.length), total: ids.length });
@@ -510,7 +519,13 @@ export default function ContributionTable({
       // Rows that left this view leave gaps on this page; the server fills them from the next.
       router.refresh();
       setBulkOutcome({
-        summary: `${STATUS_LABELS[next]}: ${ids.length - refused.length} of ${ids.length}${refused.length > 0 ? `, ${refused.length} refused:` : "."}`,
+        summary:
+          fill(t.contributions.bulkSummary, {
+            status: t.contributions[STATUS_KEYS[next]],
+            kept: ids.length - refused.length,
+            all: ids.length,
+          }) +
+          (refused.length > 0 ? fill(t.contributions.bulkRefused, { n: refused.length }) : "."),
         refused,
       });
     },
@@ -540,7 +555,11 @@ export default function ContributionTable({
   // round. A row reopened since is waiting again and stays.
   const undecided = (ids: number[] | null) =>
     ids?.filter((id) => (resolved[id] ?? "new") === "new" && !busy.has(id)) ?? null;
+  const [keepConfident, setKeepConfident] = useState(false);
+  const [keepMenu, setKeepMenu] = useState(false);
+  const bulkKeepable = matching.filter((row) => row.bulk && stillNew(row) && !busy.has(row.id));
   const keepConfirmed = undecided(confirmAll);
+  const keepAllShown = cleanToKeep.length > 1 && rows.some((row) => row.check.verdict === "clean");
   const dropConfirmed = undecided(confirmDrop);
   const [showFilters, setShowFilters] = useState(Boolean(build || stage.length > 0 || searchIn !== "any"));
 
@@ -562,13 +581,13 @@ export default function ContributionTable({
     <>
       <div className="mb-5">
         <Tabs
-          label="Status"
+          label={t.contributions.status}
           onGo={push}
           active={status === "new" ? (bucket === "blocked" ? "waiting" : "review") : status}
           tabs={[
             {
               value: "review",
-              label: "To review",
+              label: t.contributions.toReview,
               href: localeHref(lang, contributionsHref(filters, { status: "new", bucket: "ready" })),
               count: status === "new" ? bucketCounts.ready : undefined,
             },
@@ -578,14 +597,14 @@ export default function ContributionTable({
               ? [
                   {
                     value: "waiting",
-                    label: "Waiting on an admin",
+                    label: t.contributions.waitingOnAdmin,
                     href: localeHref(lang, contributionsHref(filters, { status: "new", bucket: "blocked" })),
                     count: status === "new" ? bucketCounts.blocked : undefined,
                   },
                 ]
               : []),
-            { value: "accepted", label: "Accepted", href: localeHref(lang, contributionsHref(filters, { status: "accepted" })) },
-            { value: "rejected", label: "Rejected", href: localeHref(lang, contributionsHref(filters, { status: "rejected" })) },
+            { value: "accepted", label: t.contributions.accepted, href: localeHref(lang, contributionsHref(filters, { status: "accepted" })) },
+            { value: "rejected", label: t.contributions.rejected, href: localeHref(lang, contributionsHref(filters, { status: "rejected" })) },
           ]}
         />
       </div>
@@ -595,27 +614,27 @@ export default function ContributionTable({
           <input
             type="search"
             value={query}
-            placeholder={source === "quests" ? "Find an NPC, quest or phrase" : "Find a phrase"}
-            aria-label="Search"
+            placeholder={source === "quests" ? t.contributions.searchQuests : t.contributions.searchAny}
+            aria-label={t.contributions.search}
             onChange={(event) => setQuery(event.target.value)}
           />
         </label>
         {shownCounts && !waitingTab ? (
           <Chips
-            label="Show"
+            label={t.contributions.show}
             onGo={push}
             active={show}
             tabs={[
-              { value: "all", label: "All", href: localeHref(lang, contributionsHref(filters, { show: "all" })) },
+              { value: "all", label: t.contributions.showAll, href: localeHref(lang, contributionsHref(filters, { show: "all" })) },
               {
                 value: "lines",
-                label: "New lines",
+                label: t.contributions.newLines,
                 href: localeHref(lang, contributionsHref(filters, { show: "lines" })),
                 count: shownCounts.lines,
               },
               {
                 value: "corrections",
-                label: "Corrections",
+                label: t.contributions.corrections,
                 href: localeHref(lang, contributionsHref(filters, { show: "corrections" })),
                 count: shownCounts.corrections,
               },
@@ -628,13 +647,13 @@ export default function ContributionTable({
           aria-expanded={showFilters}
           onClick={() => setShowFilters((open) => !open)}
         >
-          More filters <ChevronDownIcon className={cn("size-3.5 transition-transform", showFilters && "rotate-180")} aria-hidden />
+          {t.contributions.moreFilters} <ChevronDownIcon className={cn("size-3.5 transition-transform", showFilters && "rotate-180")} aria-hidden />
         </button>
         {show === "corrections" ? null : (
           <label className="bs-search h-[34px] w-auto pr-2">
-            <span className="text-sm">{status === "new" && bucket === "ready" ? "Within groups:" : "Order:"}</span>
+            <span className="text-sm">{status === "new" && bucket === "ready" ? t.contributions.withinGroups : t.contributions.orderPrefix}</span>
             <select
-              aria-label="Order"
+              aria-label={t.contributions.order}
               value={`${sort.column}:${sort.direction}`}
               onChange={(event) => {
                 const [column, direction] = event.target.value.split(":") as [ContributionSort["column"], ContributionSort["direction"]];
@@ -644,7 +663,7 @@ export default function ContributionTable({
             >
               {SORT_OPTIONS.map((option) => (
                 <option key={option.value} value={option.value} className="bg-popover">
-                  {option.label}
+                  {t.contributions.sorts[option.key]}
                 </option>
               ))}
             </select>
@@ -653,7 +672,11 @@ export default function ContributionTable({
         {pending && <Refreshing />}
         {bulk ? (
           <span className="text-muted-foreground text-sm">
-            {STATUS_LABELS[bulk.next]}: {bulk.done} of {bulk.total}…
+            {fill(t.contributions.bulkProgress, {
+              status: t.contributions[STATUS_KEYS[bulk.next]],
+              done: bulk.done,
+              total: bulk.total,
+            })}
           </span>
         ) : bulkOutcome ? (
           <span className="text-muted-foreground text-sm">{bulkOutcome.summary}</span>
@@ -670,14 +693,14 @@ export default function ContributionTable({
               <span className="text-muted-foreground">{message}</span>
             </li>
           ))}
-          {bulkOutcome.refused.length > 10 ? <li className="text-muted-foreground">and {bulkOutcome.refused.length - 10} more</li> : null}
+          {bulkOutcome.refused.length > 10 ? <li className="text-muted-foreground">{fill(t.contributions.andMore, { n: bulkOutcome.refused.length - 10 })}</li> : null}
         </ul>
       ) : null}
       {showFilters ? (
         <div className="mb-5 flex flex-wrap items-center gap-2">
           {namesSpeaker(source) ? (
             <FilterChip
-              label="search in"
+              label={t.contributions.searchIn}
               value={searchIn === "any" ? undefined : searchIn}
               options={SEARCH_IN_OPTIONS}
               onChange={(next) => go({ searchIn: (next ?? "any") as Filter })}
@@ -685,13 +708,13 @@ export default function ContributionTable({
           ) : null}
           {source === "quests" ? (
             <MultiFilterChip
-              label="stage"
+              label={t.contributions.stage}
               values={stage}
               options={STAGE_CHIP_OPTIONS}
               onChange={(next) => go({ stage: next as StageFilter | undefined })}
             />
           ) : null}
-          <FilterChip label="build" value={build} options={builds} onChange={(next) => go({ build: next })} />
+          <FilterChip label={t.contributions.build} value={build} options={builds} onChange={(next) => go({ build: next })} />
           {/* The build goes with it: a build belongs to one client, so it would match nothing. */}
           <ClientSelect value={client} onChange={(next) => go({ client: next, build: undefined })} />
         </div>
@@ -703,12 +726,12 @@ export default function ContributionTable({
             quiet
             tone="neutral"
             icon={<ClockIcon />}
-            title="Waiting on an admin"
+            title={t.contributions.waitingOnAdmin}
             count={bucketCounts.blocked}
             description={
               canAnswerNpc
-                ? "These lines need a voice settled for their NPC before anyone can keep them. Answer the NPC on a row and it moves to To review."
-                : "Not yours to decide: these lines need a voice settled for their NPC first, and only an admin can do that. Each row says what is missing. Once it is settled, the line moves to To review by itself."
+                ? t.contributions.waitingOnAdminDescriptionMine
+                : t.contributions.waitingOnAdminDescriptionOther
             }
           >
             {waitingSummary.length > 0 ? (
@@ -716,11 +739,11 @@ export default function ContributionTable({
                 <table className="bs-table min-w-[640px]">
                   <thead>
                     <tr>
-                      <th>Why it waits</th>
-                      <th>What an admin does</th>
-                      <th>Example</th>
-                      <th className="bs-num">Lines</th>
-                      <th className="bs-num">Waiting since</th>
+                      <th>{t.contributions.whyItWaits}</th>
+                      <th>{t.contributions.whatAdminDoes}</th>
+                      <th>{t.contributions.example}</th>
+                      <th className="bs-num">{t.contributions.lines}</th>
+                      <th className="bs-num">{t.contributions.waitingSince}</th>
                     </tr>
                   </thead>
                   <tbody>
@@ -743,85 +766,133 @@ export default function ContributionTable({
           <Panel
             tone="good"
             icon={<CheckIcon />}
-            title={status === "new" ? "Nothing left to review" : "Nothing here"}
-            description={status === "new" ? "New lines arrive whenever players send them." : "Lines you decide show up here."}
+            title={status === "new" ? t.contributions.nothingLeft : t.contributions.nothingHere}
+            description={status === "new" ? t.contributions.newLinesArrive : t.contributions.linesYouDecide}
           />
         ) : status === "new" && bucket === "ready" ? (
-          GROUPS.map((group) => {
-            const members = rows.filter((row) => row.check.verdict === group.verdict);
-            if (members.length === 0) return null;
-            const action =
-              group.verdict === "clean" && cleanToKeep.length > 1 ? (
-                keepConfirmed ? (
-                  <>
-                    <span className="text-sm">
-                      Keep all {keepConfirmed.length}{pages > 1 ? " on every page" : ""}? A kept line can&apos;t be reopened once it is written.
+          <>
+            {/* Keep confident reaches past Looks right, so it can't depend on Keep all being shown. */}
+            {!keepAllShown && bulkKeepable.length > 0 ? (
+              <div className="flex justify-end">
+                <button type="button" className="bs-btn" disabled={bulk !== null} onClick={() => setKeepConfident(true)}>
+                  {t.contributions.bulkKeep.confident}
+                </button>
+              </div>
+            ) : null}
+            {GROUPS.map((group) => {
+              const members = rows.filter((row) => row.check.verdict === group.verdict);
+              if (members.length === 0) return null;
+              const action =
+                group.verdict === "clean" && cleanToKeep.length > 1 ? (
+                  keepConfirmed ? (
+                    <>
+                      <span className="text-sm">
+                        {fill(t.contributions.keepAllCount, { n: keepConfirmed.length })}
+                        {pages > 1 ? t.contributions.keepAllEvery : ""}
+                        {t.contributions.keepAllWarning}
+                      </span>
+                      <button
+                        type="button"
+                        className="bs-btn bs-btn-primary"
+                        disabled={bulk !== null || keepConfirmed.length === 0}
+                        onClick={() => {
+                          setConfirmAll(null);
+                          void resolveMany(keepConfirmed, "accepted");
+                        }}
+                      >
+                        {fill(t.contributions.keepCount, { n: keepConfirmed.length })}
+                      </button>
+                      <button type="button" className="bs-btn bs-btn-text" onClick={() => setConfirmAll(null)}>
+                        {t.contributions.cancel}
+                      </button>
+                    </>
+                  ) : (
+                    <span className="bs-split">
+                      <button type="button" className="bs-btn bs-btn-primary" disabled={bulk !== null} onClick={() => setConfirmAll(cleanToKeep)}>
+                        {fill(t.contributions.keepAllCount, { n: cleanToKeep.length })}
+                      </button>
+                      <Popover open={keepMenu} onOpenChange={setKeepMenu}>
+                        <PopoverTrigger asChild>
+                          <button
+                            type="button"
+                            className="bs-btn bs-btn-primary"
+                            disabled={bulk !== null}
+                            aria-label={t.contributions.bulkKeep.more}
+                          >
+                            <ChevronDownIcon className="size-4" aria-hidden />
+                          </button>
+                        </PopoverTrigger>
+                        <PopoverContent className="bs-menu flex w-auto flex-col p-1">
+                          <button
+                            type="button"
+                            className="bs-btn bs-btn-text"
+                            onClick={() => {
+                              setKeepMenu(false);
+                              setKeepConfident(true);
+                            }}
+                          >
+                            {t.contributions.bulkKeep.confident}
+                          </button>
+                        </PopoverContent>
+                      </Popover>
                     </span>
-                    <button
-                      type="button"
-                      className="bs-btn bs-btn-primary"
-                      disabled={bulk !== null || keepConfirmed.length === 0}
-                      onClick={() => {
-                        setConfirmAll(null);
-                        void resolveMany(keepConfirmed, "accepted");
-                      }}
-                    >
-                      Keep {keepConfirmed.length}
+                  )
+                ) : group.verdict === "drop" && dropToReject.length > 1 ? (
+                  dropConfirmed ? (
+                    <>
+                      <span className="text-sm">
+                        {fill(t.contributions.dropAllCount, { n: dropConfirmed.length })}
+                        {pages > 1 ? t.contributions.keepAllEvery : ""}
+                        {t.contributions.dropAllWarning}
+                      </span>
+                      <button
+                        type="button"
+                        className="bs-btn bs-btn-danger"
+                        disabled={bulk !== null || dropConfirmed.length === 0}
+                        onClick={() => {
+                          setConfirmDrop(null);
+                          void resolveMany(dropConfirmed, "rejected", t.contributions.failedChecks);
+                        }}
+                      >
+                        {fill(t.contributions.dropCount, { n: dropConfirmed.length })}
+                      </button>
+                      <button type="button" className="bs-btn bs-btn-text" onClick={() => setConfirmDrop(null)}>
+                        {t.contributions.cancel}
+                      </button>
+                    </>
+                  ) : (
+                    <button type="button" className="bs-btn bs-btn-danger" disabled={bulk !== null} onClick={() => setConfirmDrop(dropToReject)}>
+                      {fill(t.contributions.dropAllCount, { n: dropToReject.length })}
                     </button>
-                    <button type="button" className="bs-btn bs-btn-text" onClick={() => setConfirmAll(null)}>
-                      Cancel
-                    </button>
-                  </>
-                ) : (
-                  <button type="button" className="bs-btn bs-btn-primary" disabled={bulk !== null} onClick={() => setConfirmAll(cleanToKeep)}>
-                    Keep all {cleanToKeep.length}
-                  </button>
-                )
-              ) : group.verdict === "drop" && dropToReject.length > 1 ? (
-                dropConfirmed ? (
-                  <>
-                    <span className="text-sm">Drop all {dropConfirmed.length}{pages > 1 ? " on every page" : ""}?</span>
-                    <button
-                      type="button"
-                      className="bs-btn bs-btn-danger"
-                      disabled={bulk !== null || dropConfirmed.length === 0}
-                      onClick={() => {
-                        setConfirmDrop(null);
-                        void resolveMany(dropConfirmed, "rejected", "Failed the review checks");
-                      }}
-                    >
-                      Drop {dropConfirmed.length}
-                    </button>
-                    <button type="button" className="bs-btn bs-btn-text" onClick={() => setConfirmDrop(null)}>
-                      Cancel
-                    </button>
-                  </>
-                ) : (
-                  <button type="button" className="bs-btn bs-btn-danger" disabled={bulk !== null} onClick={() => setConfirmDrop(dropToReject)}>
-                    Drop all {dropToReject.length}
-                  </button>
-                )
-              ) : null;
-            return (
-              <Panel
-                key={group.verdict}
-                id={`group-${group.verdict}`}
-                tone={group.tone}
-                icon={GROUP_ICONS[group.verdict]}
-                title={group.title}
-                count={members.length}
-                description={group.description}
-                action={action}
-              >
-                {members.map((row) => renderRow(row))}
-              </Panel>
-            );
-          })
+                  )
+                ) : null;
+              return (
+                <Panel
+                  key={group.verdict}
+                  id={`group-${group.verdict}`}
+                  tone={group.tone}
+                  icon={GROUP_ICONS[group.verdict]}
+                  title={t.contributions.groups[group.verdict].title}
+                  count={members.length}
+                  description={t.contributions.groups[group.verdict].description}
+                  action={action}
+                >
+                  {members.map((row) => renderRow(row))}
+                </Panel>
+              );
+            })}
+          </>
         ) : (
           <Panel
             tone={status === "rejected" ? "drop" : status === "accepted" ? "good" : "neutral"}
             icon={status === "rejected" ? <XIcon /> : status === "accepted" ? <CheckIcon /> : <ClockIcon />}
-            title={status === "rejected" ? "Rejected" : status === "accepted" ? "Accepted" : "Lines waiting on an admin"}
+            title={
+              status === "rejected"
+                ? t.contributions.statusRejected
+                : status === "accepted"
+                  ? t.contributions.statusAccepted
+                  : t.contributions.linesWaitingOnAdmin
+            }
             count={matching.length}
           >
             {rows.map((row) => renderRow(row))}
@@ -829,10 +900,25 @@ export default function ContributionTable({
         )}
       </div>
 
+      {keepConfident ? (
+        <BulkKeepDialog
+          rows={bulkKeepable}
+          everyPage={pages > 1}
+          onClose={() => setKeepConfident(false)}
+          onConfirm={(ids) => {
+            setKeepConfident(false);
+            void resolveMany(ids, "accepted");
+          }}
+        />
+      ) : null}
       <datalist id={READABLES_LIST}>
         {[...labels].map(([label, choice]) => (
           <option key={label} value={label}>
-            {choice ? (choice.pages === 1 ? "1 page" : `${choice.pages} pages`) : null}
+            {choice
+              ? choice.pages === 1
+                ? t.contributions.onePage
+                : fill(t.contributions.pagesCount, { n: choice.pages })
+              : null}
           </option>
         ))}
       </datalist>
@@ -939,11 +1025,16 @@ const ReviewRow = memo(function ReviewRow({
 }) {
   const when = useLocalDates();
   // A written page is one-way (accept.ts), so its match is no longer the moderator's to move.
+  const t = useUiText();
   const pageWritten = current === "accepted" && (row.hasLine || lineCreated);
   const book = row.book;
   // An ambiguous row needs a page picked, and a known one is already in the corpus.
   const acceptHold =
-    book?.match.kind === "ambiguous" ? "Pick the page first" : book?.match.kind === "known" ? "Already in the corpus" : null;
+    book?.match.kind === "ambiguous"
+      ? t.contributions.pickPageFirst
+      : book?.match.kind === "known"
+        ? t.contributions.alreadyInCorpus
+        : null;
   const { check } = row;
   const sent = editedText ?? row.text ?? "";
   const [editing, setEditing] = useState(false);
@@ -973,16 +1064,22 @@ const ReviewRow = memo(function ReviewRow({
   if (editing) {
     actions = (
       <>
-        {button("Keep my version", "bs-btn-primary", () => {
-          void onResolve(row.id, "accepted", { text: draft }).then((ok) => ok && setEditing(false));
-        }, !keepable || !draft.trim(), acceptHold ?? undefined)}
-        {button("Cancel", "bs-btn-text", () => setEditing(false))}
+        {button(
+          t.contributions.keepMyVersion,
+          "bs-btn-primary",
+          () => {
+            void onResolve(row.id, "accepted", { text: draft }).then((ok) => ok && setEditing(false));
+          },
+          !keepable || !draft.trim(),
+          acceptHold ?? undefined,
+        )}
+        {button(t.contributions.cancel, "bs-btn-text", () => setEditing(false))}
       </>
     );
   } else if (current === "new") {
     const keep = (label: string, className: string, extra?: ResolveExtra) =>
-      button(label, className, () => void onResolve(row.id, "accepted", extra), !keepable, acceptHold ?? (bucket !== "ready" ? "Waits on an admin" : undefined));
-    const dropAsked = button("Drop…", "bs-btn-text", () => {
+      button(label, className, () => void onResolve(row.id, "accepted", extra), !keepable, acceptHold ?? (bucket !== "ready" ? t.contributions.waitsOnAdmin : undefined));
+    const dropAsked = button(t.contributions.dropEllipsis, "bs-btn-text", () => {
       setDropping((open) => !open);
       setEditing(false);
     });
@@ -991,19 +1088,31 @@ const ReviewRow = memo(function ReviewRow({
         dropAsked
       ) : check.verdict === "fix" ? (
         <>
-          {check.fix ? keep("Keep with fix", "bs-btn-primary", { text: check.fix.text }) : button("Edit text", "bs-btn-primary", startEdit)}
-          {check.fix ? button("Edit text", "bs-btn-text", startEdit) : keep("Keep as sent", "bs-btn-text")}
+          {check.fix
+            ? keep(t.contributions.keepWithFix, "bs-btn-primary", { text: check.fix.text })
+            : button(t.contributions.editText, "bs-btn-primary", startEdit)}
+          {check.fix
+            ? button(t.contributions.editText, "bs-btn-text", startEdit)
+            : keep(t.contributions.keepAsSent, "bs-btn-text")}
           {dropAsked}
         </>
       ) : check.verdict === "drop" ? (
         <>
-          {button("Drop", "bs-btn-danger", () => void drop(check.findings.find((finding) => finding.tone === "drop")?.message ?? "Failed the review checks"))}
-          {button("Edit text and keep", "bs-btn-text", startEdit, !keepable)}
+          {button(
+            t.contributions.drop,
+            "bs-btn-danger",
+            () =>
+              void drop(
+                check.findings.find((finding) => finding.tone === "drop")?.message ??
+                  t.contributions.failedChecks,
+              ),
+          )}
+          {button(t.contributions.editTextAndKeep, "bs-btn-text", startEdit, !keepable)}
         </>
       ) : (
         <>
-          {keep("Keep", "")}
-          {button("Edit text", "bs-btn-text", startEdit, !keepable)}
+          {keep(t.contributions.keep, "")}
+          {button(t.contributions.editText, "bs-btn-text", startEdit, !keepable)}
           {dropAsked}
         </>
       );
@@ -1012,12 +1121,18 @@ const ReviewRow = memo(function ReviewRow({
       <>
         {current === "accepted" && (row.source === "quests" || book) && !(row.hasLine || lineCreated)
           ? // Accepted before lines were written on accept, or reopened since: the same POST again.
-            button("Add to explorer", "bs-btn-primary", () => void onResolve(row.id, "accepted"), acceptHold !== null, acceptHold ?? undefined)
+            button(
+              t.contributions.addToExplorer,
+              "bs-btn-primary",
+              () => void onResolve(row.id, "accepted"),
+              acceptHold !== null,
+              acceptHold ?? undefined,
+            )
           : null}
         {current === "accepted"
-          ? button("Drop…", "bs-btn-text", () => setDropping((open) => !open))
+          ? button(t.contributions.dropEllipsis, "bs-btn-text", () => setDropping((open) => !open))
           : null}
-        {button("Reopen", "bs-btn-text", () => void onResolve(row.id, "new"))}
+        {button(t.contributions.reopen, "bs-btn-text", () => void onResolve(row.id, "new"))}
       </>
     );
   }
@@ -1038,7 +1153,7 @@ const ReviewRow = memo(function ReviewRow({
                   {npc.npcName ?? "unnamed"}
                 </a>
                 <a
-                  href={wowheadEntityUrl(npc.npcKind ?? "creature", npc.npcId)}
+                  href={wowheadEntityUrl(lang, npc.npcKind ?? "creature", npc.npcId)}
                   target="_blank"
                   rel="noreferrer"
                   className="bs-who-sub shrink-0 text-xs hover:underline"
@@ -1051,7 +1166,7 @@ const ReviewRow = memo(function ReviewRow({
                 canAnswerNpc ? (
                   <NpcConflict npc={npc} busy={npcBusy} onPick={(option) => void onPickConflict(row.id, npc, option)} />
                 ) : (
-                  <span className="bs-who-sub">NPC unclear</span>
+                  <span className="bs-who-sub">{t.contributions.npcUnclear}</span>
                 )
               ) : (
                 <SpeakerCell
@@ -1069,7 +1184,7 @@ const ReviewRow = memo(function ReviewRow({
               {canAnswerNpc ? (
                 <MissingNpcForm busy={npcBusy} onSave={(answer) => void onNameNpc(row.id, answer)} />
               ) : (
-                <span className="bs-who-sub">No NPC named</span>
+                <span className="bs-who-sub">{t.contributions.noNpcNamed}</span>
               )}
             </div>
           )
@@ -1089,25 +1204,29 @@ const ReviewRow = memo(function ReviewRow({
       </div>
 
       <div className="min-w-0">
-        <p className="bs-label">English</p>
+        <p className="bs-label">{t.contributions.english}</p>
         {row.english ? (
           <p className="bs-text bs-text-en">
             <TokenText text={row.english} />
           </p>
         ) : (
-          <p className="bs-text text-muted-foreground">{row.locale.startsWith("en") ? "This is the English line." : "No English line found."}</p>
+          <p className="bs-text text-muted-foreground">{row.locale.startsWith("en") ? t.contributions.englishLine : t.contributions.noEnglishLine}</p>
         )}
       </div>
 
       <div className="min-w-0">
-        <p className="bs-label">{current === "new" && check.fix && !editing ? "Sent, with the fix" : editedText ? "Kept as edited" : "Sent"}</p>
+        <p className="bs-label">{current === "new" && check.fix && !editing
+                ? t.contributions.sentWithFix
+                : editedText
+                  ? t.contributions.keptAsEdited
+                  : t.contributions.sentWord}</p>
         {editing ? (
           <textarea
             className="bs-textarea"
             rows={Math.min(8, Math.max(3, Math.ceil(draft.length / 60)))}
             value={draft}
             lang={row.locale.slice(0, 2)}
-            aria-label="Edit the line before keeping it"
+            aria-label={t.contributions.editBeforeKeeping}
             onChange={(event) => setDraft(event.target.value)}
           />
         ) : (
@@ -1115,7 +1234,7 @@ const ReviewRow = memo(function ReviewRow({
             {sent ? (
               <TokenText text={sent} removed={current === "new" && !editedText ? check.fix?.removed : undefined} added={current === "new" && !editedText ? check.fix?.added : undefined} />
             ) : (
-              <span className="text-muted-foreground">(no text sent)</span>
+              <span className="text-muted-foreground">{t.contributions.noTextSent}</span>
             )}
           </p>
         )}
@@ -1130,12 +1249,16 @@ const ReviewRow = memo(function ReviewRow({
           ) : current === "rejected" ? (
             <li className="bs-finding bs-finding-drop">
               <XIcon className="size-3.5" aria-hidden />
-              <span>{reason ? `Rejected: ${reason}` : "Rejected, no reason given."}</span>
+              <span>
+                {reason
+                  ? fill(t.contributions.rejectedWith, { reason })
+                  : t.contributions.rejectedNoReasonGiven}
+              </span>
             </li>
           ) : check.findings.length === 0 ? (
             <li className="bs-finding bs-finding-ok">
               <CheckIcon className="size-3.5" aria-hidden />
-              <span>Passes every check</span>
+              <span>{t.contributions.passesChecks}</span>
             </li>
           ) : (
             check.findings.map((finding) => (
@@ -1150,7 +1273,7 @@ const ReviewRow = memo(function ReviewRow({
 
       <div className="bs-actions">
         {actions}
-        {moved ? <p className="bs-refusal text-muted-foreground">{bucket === "ready" ? "Ready to review now" : "Waits on an admin now"}</p> : null}
+        {moved ? <p className="bs-refusal text-muted-foreground">{bucket === "ready" ? t.contributions.readyNow : t.contributions.waitsNow}</p> : null}
         {refusal ? <p className="bs-refusal">{refusal}</p> : null}
       </div>
 
@@ -1159,27 +1282,27 @@ const ReviewRow = memo(function ReviewRow({
           {row.client.label} · {row.locale}
           {row.client.buildNumber ? ` · ${row.client.buildNumber}` : null}
         </span>
-        {row.pack ? <span title="The language of the voice packs the player was hearing">heard in {row.pack}</span> : null}
+        {row.pack ? <span title={t.contributions.heardInHint}>{fill(t.contributions.heardIn, { pack: row.pack })}</span> : null}
         <span className="inline-flex items-center gap-1">
-          Sent by <SendersButton id={row.id} count={row.count} />
+          {t.contributions.sentBy} <SendersButton id={row.id} count={row.count} />
         </span>
-        <span>Filed {when(row.createdAt)}</span>
+        <span>{fill(t.contributions.filed, { when: when(row.createdAt) })}</span>
         {row.body ? (
           <button type="button" aria-expanded={showNote} onClick={() => setShowNote((open) => !open)}>
-            {showNote ? "Hide the player's note" : "Player left a note"}
+            {showNote ? t.contributions.hideNote : t.contributions.playerNote}
           </button>
         ) : null}
-        {found !== undefined ? <span>We already have text for this key</span> : null}
+        {found !== undefined ? <span>{t.contributions.alreadyHaveText}</span> : null}
       </div>
       {showNote && row.body ? (
         <div className="bs-aside">
-          <p className="bs-label">What the player said was wrong</p>
+          <p className="bs-label">{t.contributions.playerSaidWrong}</p>
           <p className="bs-text">{row.body}</p>
         </div>
       ) : null}
       {found !== undefined && current === "new" ? (
         <div className="bs-aside">
-          <p className="bs-label">Already on file</p>
+          <p className="bs-label">{t.contributions.alreadyOnFile}</p>
           <p className="bs-text">{found}</p>
         </div>
       ) : null}
@@ -1193,12 +1316,13 @@ const ReviewRow = memo(function ReviewRow({
 
 /** Which quest and panel a quests row was read off, or that it is gossip. */
 function QuestLine({ row }: { row: ContributionRow }) {
+  const lang = useLang();
   if (row.quest === null) return null;
   if (row.quest === "gossip") return <span className="bs-who-sub">{STAGE_LABELS.gossip}</span>;
   return (
     <span className="bs-who-sub">
       {row.quest.title}{" "}
-      <a href={wowheadQuestUrl(row.quest.questId)} target="_blank" rel="noreferrer" className="hover:underline">
+      <a href={wowheadQuestUrl(lang, row.quest.questId)} target="_blank" rel="noreferrer" className="hover:underline">
         #{row.quest.questId}
       </a>
       {row.quest.stage ? ` · ${STAGE_LABELS[row.quest.stage]}` : null}
@@ -1218,15 +1342,16 @@ function Pager({
   total: number;
   onGo: (page: number) => void;
 }) {
+  const t = useUiText();
   if (pages <= 1) return null;
   return (
     <span className="text-muted-foreground ml-auto flex items-center gap-1">
       <LiteButton variant="ghost" className="h-6 px-2 text-xs" disabled={page <= 1} onClick={() => onGo(page - 1)}>
-        ← Prev
+        {t.contributions.prev}
       </LiteButton>
-      Page {page} of {pages} · {total} rows
+      {fill(t.contributions.pageOfRows, { page, pages, rows: total })}
       <LiteButton variant="ghost" className="h-6 px-2 text-xs" disabled={page >= pages} onClick={() => onGo(page + 1)}>
-        Next →
+        {t.contributions.nextArrow}
       </LiteButton>
     </span>
   );
@@ -1235,8 +1360,12 @@ function Pager({
 type Refusals = Record<number, string>;
 
 /** A row's refusal, in the route's own words where it gave some. A setRefusals updater. */
-function withRefusal(id: number, error?: unknown): (current: Refusals) => Refusals {
-  const message = typeof error === "string" ? error : "That didn't go through -- try again.";
+function withRefusal(
+  id: number,
+  fallback: string,
+  error?: unknown,
+): (current: Refusals) => Refusals {
+  const message = typeof error === "string" ? error : fallback;
   return (current) => ({ ...current, [id]: message });
 }
 
@@ -1270,6 +1399,7 @@ function MissingNpcForm({
   busy: boolean;
   onSave: (answer: { npcKind: NpcRowKind; npcId: number; npcName: string }) => void;
 }) {
+  const t = useUiText();
   const [npcKind, setNpcKind] = useState<NpcRowKind>("creature");
   const [npcId, setNpcId] = useState("");
   const [npcName, setNpcName] = useState("");
@@ -1298,14 +1428,14 @@ function MissingNpcForm({
         required
         inputMode="numeric"
         pattern="\d+"
-        placeholder="id"
+        placeholder={t.contributions.id}
         value={npcId}
         onChange={(event) => setNpcId(event.target.value)}
         className="h-7 w-20 rounded border bg-transparent px-1.5 text-xs"
       />
       <input
         required
-        placeholder="name"
+        placeholder={t.contributions.name}
         value={npcName}
         onChange={(event) => setNpcName(event.target.value)}
         className="h-7 w-32 rounded border bg-transparent px-1.5 text-xs"
@@ -1335,6 +1465,8 @@ function MatchCell({
   locked: boolean;
   onSave: (answer: MatchAnswer) => void;
 }) {
+  const t = useUiText();
+  const lang = useLang();
   const [choice, setChoice] = useState("");
   const [pageNumber, setPageNumber] = useState(String(book.number ?? 1));
   const picked = books.get(choice.trim());
@@ -1374,7 +1506,7 @@ function MatchCell({
                 <span className="text-muted-foreground">#{candidate.bookId}</span>
                 {candidate.owner ? (
                   <a
-                    href={wowheadEntityUrl(candidate.owner.kind === "object" ? "gameobject" : "item", candidate.owner.id)}
+                    href={wowheadEntityUrl(lang, candidate.owner.kind === "object" ? "gameobject" : "item", candidate.owner.id)}
                     target="_blank"
                     rel="noreferrer"
                     className="text-muted-foreground hover:underline"
@@ -1391,7 +1523,7 @@ function MatchCell({
                   disabled={busy}
                   onClick={() => onSave(candidate.answer)}
                 >
-                  This one
+                  {t.contributions.thisOne}
                 </LiteButton>
               )}
             </li>
@@ -1410,8 +1542,8 @@ function MatchCell({
           <input
             required
             list={READABLES_LIST}
-            aria-label="Book"
-            placeholder="Book"
+            aria-label={t.contributions.book}
+            placeholder={t.contributions.book}
             value={choice}
             onChange={(event) => setChoice(event.target.value)}
             className="h-7 w-40 rounded border bg-transparent px-1.5 text-xs"
@@ -1421,28 +1553,28 @@ function MatchCell({
             disabled={isNew}
             inputMode="numeric"
             pattern="\d+"
-            aria-label="page"
+            aria-label={t.contributions.page}
             value={pageNumber}
             onChange={(event) => setPageNumber(event.target.value)}
             className="h-7 w-10 rounded border bg-transparent px-1.5 text-xs"
           />
           <LiteButton type="submit" variant="outline" className="h-7 px-2 text-xs" disabled={busy || !valid}>
-            Match
+            {t.contributions.matchBook}
           </LiteButton>
           {book.match.kind !== "new-book" ? (
             <LiteButton
               variant="ghost"
               className="h-7 px-1.5 text-xs"
               disabled={busy}
-              title="None of these: accepting this row starts a new book"
+              title={t.contributions.newBook}
               onClick={() => onSave({ newBook: true })}
             >
-              New book
+              {t.contributions.newBookShort}
             </LiteButton>
           ) : null}
           {moderated ? (
             <LiteButton variant="ghost" className="h-7 px-1.5 text-xs" disabled={busy} onClick={() => onSave(null)}>
-              Clear
+              {t.contributions.clearPick}
             </LiteButton>
           ) : null}
         </form>
@@ -1465,13 +1597,18 @@ function NpcConflict({
   busy: boolean;
   onPick: (option: NpcConflictOption) => void;
 }) {
+  const t = useUiText();
   return (
     <div className="flex flex-col gap-1">
-      <p className="text-destructive">Conflicting answers for #{npc.npcId} -- which is it?</p>
+      <p className="text-destructive">
+        {fill(t.contributions.conflictingAnswers, { id: npc.npcId })}
+      </p>
       {npc.conflict.map((option) => (
         <div key={option.npcKind} className="flex items-center gap-2">
           <span>
-            {option.npcKind}: {[option.race, option.gender, option.flavor].filter(Boolean).join("-") || "no race"}
+            {option.npcKind}:{" "}
+            {[option.race, option.gender, option.flavor].filter(Boolean).join("-") ||
+              t.contributions.noRace}
           </span>
           <ProvenanceBadge provenance={option.provenance} />
           <LiteButton
@@ -1480,7 +1617,7 @@ function NpcConflict({
             disabled={busy}
             onClick={() => onPick(option)}
           >
-            This one
+            {t.contributions.thisOne}
           </LiteButton>
         </div>
       ))}

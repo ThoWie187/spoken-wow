@@ -103,6 +103,108 @@ Expect("...and the gossip text", gossip:match("\nWe stand ready%.\n") ~= nil, tr
 stub.HidePanels()
 Expect("nothing on screen contributes nothing", VoiceOver.Contribute:Capture(), nil)
 
+---------------------------------------------------------------- where a speaker stands
+-- Every quest or gossip window keeps the zone the player met its NPC in, missing line or not.
+do
+    local Gather = SpokenEnv.Spoken.Gather
+    local mapInfo = _G.C_Map.GetMapInfo
+    local function seen(npc)
+        local envelope = Gather:GetSeen(npc)
+        return envelope and envelope:match("\nzones=([%d,]+)\n")
+    end
+    world.playerMapID = 1411
+    stub.ShowGossip("We stand ready.")
+    VoiceOver.Contribute:HasGap()
+    local envelope = Gather:GetSeen("creature:12345")
+    H.WriteCapturedFixture(here, "seen-npc", envelope)
+    Expect("a gossip window keeps where its NPC was met", seen("creature:12345"), "1411")
+    Expect("...as a seen envelope naming the NPC by kind and id, in the client's locale",
+        envelope and envelope:match("^!SPOKEN1 seen\naddon=SpokenQuests/9%.9%.9\nbuild=[^\n]+\nlocale=enUS\nnpc=creature:12345\n") ~= nil, true)
+    Expect("...with the name the client shows", envelope and envelope:match("\nname=Deathguard Linnea\n") ~= nil, true)
+    Expect("...and no text", envelope and envelope:find("text<<", 1, true), nil)
+
+    world.playerMapID = 1413
+    VoiceOver.Contribute:HasGap()
+    Expect("met in another zone, both are kept", seen("creature:12345"), "1411,1413")
+    VoiceOver.Contribute:HasGap()
+    Expect("...each once", seen("creature:12345"), "1411,1413")
+    local unchanged = Gather:GetSeen("creature:12345")
+    VoiceOver.Contribute:HasGap()
+    Expect("the same zone and name keep the envelope as it was", Gather:GetSeen("creature:12345"), unchanged)
+
+    world.npcName = "Deathguard Linnea the Renamed"
+    VoiceOver.Contribute:HasGap()
+    local renamed = Gather:GetSeen("creature:12345")
+    Expect("a name the client shows differently is kept again", renamed and renamed:match("\nname=([^\n]+)\n"), "Deathguard Linnea the Renamed")
+    Expect("...with the zones it had", seen("creature:12345"), "1411,1413")
+    world.npcName = "Deathguard Linnea"
+    VoiceOver.Contribute:HasGap()
+
+    local unitName = _G.UnitName
+    _G.UnitName = function(unit) return unit == "player" and "Tester" or nil end
+    VoiceOver.Contribute:HasGap()
+    local unread = Gather:GetSeen("creature:12345")
+    Expect("a window that cannot read the name keeps the one it had", unread and unread:match("\nname=([^\n]+)\n"), "Deathguard Linnea")
+
+    _G.UnitName = function(unit)
+        if unit == "questnpc" then return "Deathguard Linnea" end
+        if unit == "npc" then return "Someone Beside Her" end
+        return unit == "player" and "Tester" or nil
+    end
+    VoiceOver.Contribute:HasGap()
+    local paired = Gather:GetSeen("creature:12345")
+    Expect("the name is read from the unit the id is", paired and paired:match("\nname=([^\n]+)\n"), "Deathguard Linnea")
+
+    _G.UnitName = function(unit) return unit == "player" and "Tester" or nil end
+    world.npcGUID = "Creature-0-0-0-0-12349-0"
+    VoiceOver.Contribute:HasGap()
+    _G.UnitName = unitName
+    local nameless = Gather:GetSeen("creature:12349")
+    Expect("an NPC the client gives no name is still kept, without one", nameless and nameless:find("\nname=", 1, true), nil)
+    Expect("...where it was met", seen("creature:12349"), "1413")
+    Gather:Clear()
+    world.npcGUID = "Creature-0-0-0-0-12345-0"
+    VoiceOver.Contribute:HasGap()
+    Gather:Clear()
+    world.playerMapID = 1413
+    VoiceOver.Contribute:HasGap()
+    Expect("cleared, the next window keeps it again", seen("creature:12345"), "1413")
+
+    -- A town's own map (Razor Hill, 1418 here) is walked up to the zone it lies in.
+    _G.C_Map.GetMapInfo = function(id)
+        if id == 9001 then return { mapType = 5, parentMapID = 1411 } end
+        if id == 9002 then return { mapType = 2, parentMapID = 947 } end
+        if id == 947 then return { mapType = 1 } end
+        return { mapType = 3 }
+    end
+    world.npcGUID = "Creature-0-0-0-0-12346-0"
+    world.playerMapID = 9001
+    VoiceOver.Contribute:HasGap()
+    Expect("a town's map counts as its zone's", seen("creature:12346"), "1411")
+    world.npcGUID = "Creature-0-0-0-0-12347-0"
+    world.playerMapID = 9002
+    VoiceOver.Contribute:HasGap()
+    Expect("a map under no zone keeps nothing", Gather:GetSeen("creature:12347"), nil)
+    _G.C_Map.GetMapInfo = mapInfo
+    world.playerMapID = 1411
+
+    local isPlayer = _G.UnitIsPlayer
+    _G.UnitIsPlayer = function() return true end
+    world.npcGUID = "Player-4401-0A1B2C3D"
+    VoiceOver.Contribute:HasGap()
+    _G.UnitIsPlayer = isPlayer
+    Expect("another player is never kept", Gather:SeenCount(), 2)
+
+    world.npcGUID = "Creature-0-0-0-0-12348-0"
+    Gather:SetEnabled(false)
+    VoiceOver.Contribute:HasGap()
+    Gather:SetEnabled(true)
+    Expect("with collecting off, nothing is kept", Gather:GetSeen("creature:12348"), nil)
+
+    world.npcGUID = "Creature-0-0-0-0-12345-0"
+    stub.HidePanels()
+end
+
 ---------------------------------------------------------------- what a report carries
 -- The window on screen when it still shows the clip, so the NPC can be observed.
 stub.ShowPanel("QuestFrameDetailPanel")
@@ -214,6 +316,25 @@ world.playerName = "Гримбалор"
 Expect("...as is a Cyrillic one", SpokenEnv.Spoken.Contribute:Detemplate("ГРИМБАЛОР."), "$N.")
 world.playerName = nil
 
+do
+    local class, race, name = world.playerClass, world.playerRace, world.playerName
+    local locale = stub.locale
+    stub.SetLocale("zhCN")
+    world.playerName, world.playerClass, world.playerRace = "小明", "德鲁伊", "暗夜精灵"
+
+    Expect("a Chinese class behind a modifier is still the reader",
+        SpokenEnv.Spoken.Contribute:Detemplate("尊贵的德鲁伊。"), "尊贵的$C。")
+    Expect("gossip keeps the loose boundary it always had",
+        SpokenEnv.Spoken.Contribute:Detemplate("你好，德鲁伊。"), "你好，$C。")
+    Expect("a Chinese client is what takes the strict boundary",
+        SpokenEnv.Spoken.Contribute:StrictClass(), true)
+    stub.SetLocale("enUS")
+    Expect("...and no other client does", SpokenEnv.Spoken.Contribute:StrictClass(), false)
+
+    stub.SetLocale(locale)
+    world.playerName, world.playerClass, world.playerRace = name, class, race
+end
+
 stub.HidePanels()
 stub.ShowGossip("Well met, Tester.")
 local gossipShown, key = VoiceOver.Contribute:Capture()
@@ -296,6 +417,36 @@ Expect("the button appears on gossip too", button:IsShown(), true)
 Expect("...in the gossip frame's top right corner", button.anchor and button.anchor.relativeTo == _G.GossipFrame, true)
 button:GetScript("OnEnter")(button)
 Expect("...saying the line is missing", GameTooltip.text, "Spoken Quests doesn't have this line")
+
+---------------------------------------------------------------- a quest giver's greeting
+-- An NPC with several quests opens the quest frame's greeting panel, not the gossip frame.
+-- Its words are gossip all the same: a greeting no pack has offers the button there, and one a
+-- pack has offers none.
+stub.HidePanels()
+world.greetingText = "Dark times, Tester. Stay on the road."
+stub.ShowPanel("QuestFrameGreetingPanel")
+stub.FireEvent("QUEST_GREETING")
+Expect("the button appears on a quest giver's greeting", button:IsShown(), true)
+Expect("...in the quest frame's corner", button.anchor and button.anchor.relativeTo == _G.QuestFrame, true)
+GameTooltip.text = nil
+button:GetScript("OnEnter")(button)
+Expect("...saying the line is missing", GameTooltip.text, "Spoken Quests doesn't have this line")
+local greeting = VoiceOver.Contribute:Capture()
+Expect("the greeting is sent with its npc", greeting ~= nil and greeting:match("\nnpc=12345 ") ~= nil, true)
+Expect("...and its words", greeting ~= nil and greeting:match("\nDark times, Tester%. Stay on the road%.\n") ~= nil, true)
+Expect("...and no quest", greeting ~= nil and greeting:match("\nquest=") == nil, true)
+
+do
+    local pack = VoiceOver.DataModules:GetModule("TestPack")
+    local HASH = string.rep("c", 32)
+    pack.SoundLengthLookupByFileName[HASH] = 2
+    pack.GossipLookupByNPCID = { [12345] = { ["Dark times, $n. Stay on the road."] = HASH } }
+    stub.FireEvent("QUEST_GREETING")
+    Expect("a greeting a pack has offers no button", button:IsShown(), false)
+    pack.GossipLookupByNPCID = nil
+    pack.SoundLengthLookupByFileName[HASH] = nil
+end
+world.greetingText = nil
 
 ---------------------------------------------------------------- the closing gossip frame
 -- CloseGossip fires GOSSIP_CLOSED, which refreshes the button, and on a real client the
@@ -623,11 +774,11 @@ Expect("...and calls SetUnit no further times",
     (stub.SetUnitCount and stub.SetUnitCount() or 0), setUnitCallsBefore)
 
 ---------------------------------------------------------- a language no client runs in
--- Listening in Italian, every line its pack has not voiced yet would read as missing text,
+-- Listening in Japanese, every line its pack has not voiced yet would read as missing text,
 -- and the English on screen is text the corpus already has. Nothing is offered.
 Expect("the same line is a gap in the client's language", VoiceOver.Contribute:HasGap(), true)
-VoiceOver.Addon.db.profile.Audio.VoiceLanguage = "itIT"
-Expect("listening in Italian, no line is a gap", VoiceOver.Contribute:HasGap(), false)
+VoiceOver.Addon.db.profile.Audio.VoiceLanguage = "jaJP"
+Expect("listening in Japanese, no line is a gap", VoiceOver.Contribute:HasGap(), false)
 VoiceOver.Addon.db.profile.Audio.VoiceLanguage = nil
 Expect("...and back on auto it is again", VoiceOver.Contribute:HasGap(), true)
 

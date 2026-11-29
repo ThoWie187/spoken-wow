@@ -137,7 +137,7 @@ describe("acceptCorrection", () => {
         where "lineId" = $1 and "lang" = 'enUS' and "isCurrent"`,
       [lineId],
     );
-    expect(rows[0]).toMatchObject({ text: "Greetings, Adventurer.", origin: "edited", note: correctionNote(id) });
+    expect(rows[0]).toMatchObject({ text: "Greetings, $N.", origin: "edited", note: correctionNote(id) });
 
     const { rows: overrides } = await asSystem.query(`select 1 from "line_override" where "file" = $1`, [file]);
     expect(overrides).toEqual([]);
@@ -189,6 +189,41 @@ describe("acceptCorrection", () => {
         reason: "malformed",
         message: expect.stringContaining("$C"),
       });
+    } finally {
+      await asSystem.query(`update "quest_line" set "text" = 'Guten Tag, $N.' where ${current}`, [lineId]);
+    }
+  });
+
+  it("takes a correction without a token the moderator says the stored line has wrongly, and no other", async () => {
+    const current = `"lineId" = $1 and "lang" = 'deDE' and "isCurrent"`;
+    // As esMX q:197:progress, whose $n stands where the game prints the raptor's name.
+    await asSystem.query(`update "quest_line" set "text" = 'Wie läuft die Jagd auf $n?' where ${current}`, [lineId]);
+    try {
+      const id = await contribution("deDE", "Wie läuft die Jagd auf Tethis?");
+      const refused = await acceptCorrection(id, ACCEPTER);
+      expect(refused).toMatchObject({ ok: false, reason: "malformed", dropped: ["$N"] });
+      expect(await acceptCorrection(id, ACCEPTER, undefined, undefined, undefined, ["$C"])).toMatchObject({
+        ok: false,
+        dropped: ["$N"],
+      });
+
+      // Confirming one token does not cover another the line gained since.
+      await asSystem.query(`update "quest_line" set "text" = 'Wie läuft die Jagd auf $n, $C?' where ${current}`, [lineId]);
+      expect(await acceptCorrection(id, ACCEPTER, undefined, undefined, undefined, ["$N"])).toMatchObject({
+        ok: false,
+        dropped: ["$N", "$C"],
+      });
+      await asSystem.query(`update "quest_line" set "text" = 'Wie läuft die Jagd auf $n?' where ${current}`, [lineId]);
+
+      expect(await acceptCorrection(id, ACCEPTER, undefined, undefined, undefined, ["$N"])).toMatchObject({ ok: true });
+      const { rows } = await asSystem.query(`select "text" from "quest_line" where ${current}`, [lineId]);
+      expect(rows).toEqual([{ text: "Wie läuft die Jagd auf Tethis?" }]);
+
+      const { rows: logged } = await asSystem.query(
+        `select "detail" from "activity" where "kind" = 'contribution.resolved' and "subject" = $1`,
+        [String(id)],
+      );
+      expect(logged[0].detail.dropped).toEqual(["$N"]);
     } finally {
       await asSystem.query(`update "quest_line" set "text" = 'Guten Tag, $N.' where ${current}`, [lineId]);
     }

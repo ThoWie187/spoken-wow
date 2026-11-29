@@ -25,6 +25,12 @@ SourceMethods.__index = SourceMethods
 ---@field onQueueEnter? fun()
 ---@field onQueueEmpty? fun()
 ---@field packs? fun():string[] -- the voice packs this source found installed, by name
+---@field onScreen? fun(clip):boolean -- its page is in a window the game has open now
+---@field endsWithWindow? fun(clip):boolean -- the window that showed it stops it as it closes
+---@field textOnly? boolean   -- its lines have no recording: each shows in the narrator for its length
+---@field profiles? fun():table -- its AceDB object, switched with Spoken's own profile
+---@field diagnostics? fun()  -- prints its part of `/spoken diagnostics`, after Spoken's own
+---@field speaker? fun(clip):table? -- what it knows of a line's speaker: creatureID, guid, sex, body, race
 
 ---@param key string
 ---@param info SpokenSourceInfo
@@ -50,11 +56,14 @@ function Sources:Register(key, info)
         onQueueEnter = info.onQueueEnter,
         onQueueEmpty = info.onQueueEmpty,
         packs = info.packs,
+        onScreen = info.onScreen,
+        endsWithWindow = info.endsWithWindow,
         -- A part's settings kept in AceDB profiles: a function returning its AceDB object, so
         -- Spoken's own Profiles section switches it with the player's (Options:ProfileDBs).
         profiles = info.profiles,
         -- What the module prints for a report, after Spoken's own (Options:ShowDiagnostics).
         diagnostics = info.diagnostics,
+        speaker = info.speaker,
         gates = {},
     }, SourceMethods)
     self.byKey[key] = source

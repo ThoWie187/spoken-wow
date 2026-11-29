@@ -7,6 +7,8 @@ import {
   BASE_LANG,
   BUILTIN,
   clientLang,
+  cjkFace,
+  interfaceFace,
   elevenLabsCode,
   isClientLang,
   isLang,
@@ -27,36 +29,17 @@ describe("the site's language list", () => {
         name: locale.name,
         bcp47: locale.bcp47,
         elevenLabs: locale.provider,
-        client: isClientLang(locale.code),
       })),
     ).toEqual(
-      PIPELINE_LOCALES.map(({ code, name, bcp47, elevenLabs, client }) => ({
-        code,
-        name,
-        bcp47,
-        elevenLabs,
-        client: client !== false,
-      })),
+      PIPELINE_LOCALES.map(({ code, name, bcp47, elevenLabs }) => ({ code, name, bcp47, elevenLabs })),
     );
-  });
-
-  it("knows Italian as a language no client runs in", () => {
-    expect(isLang("itIT")).toBe(true);
-    expect(isClientLang("itIT")).toBe(false);
-    expect(isClientLang("ptBR")).toBe(true);
-  });
-
-  it("knows Vietnamese as a language no client runs in", () => {
-    expect(isLang("viVN")).toBe(true);
-    expect(isClientLang("viVN")).toBe(false);
-    expect(clientLang("viVN")).toBeNull();
   });
 
   it("takes a contribution's language only from a client that exists", () => {
     expect(clientLang("enGB")).toBe("enUS");
     expect(clientLang("ptBR")).toBe("ptBR");
-    // Nothing the game wrote says itIT: an envelope that does was made by hand.
-    expect(clientLang("itIT")).toBeNull();
+    // Nothing the game wrote says plPL: an envelope that does was made by hand.
+    expect(clientLang("plPL")).toBeNull();
     expect(clientLang("xxYY")).toBeNull();
   });
 
@@ -83,6 +66,7 @@ describe("the language registry", () => {
   afterEach(() => registerLanguages([]));
 
   const japanese = { code: "jaJP", name: "Japanese", native: "日本語", bcp47: "ja-JP", provider: "ja", client: false };
+  const hongKong = { code: "zhHK", name: "Chinese (HK)", native: "繁體中文", bcp47: "zh-HK", provider: "zh", client: false };
 
   it("accepts a language registered at runtime", () => {
     registerLanguages([japanese]);
@@ -94,6 +78,24 @@ describe("the language registry", () => {
     expect(clientLang("jaJP")).toBeNull();
     expect(allLangs().at(-1)).toBe("jaJP");
     expect(allLangs().slice(0, BUILTIN.length)).toEqual(BUILTIN.map((l) => l.code));
+  });
+
+  it("names the face a script needs, and none for the rest", () => {
+    registerLanguages([japanese, hongKong]);
+    expect(cjkFace("jaJP")).toBe("JP");
+    expect(cjkFace("zhCN")).toBe("SC");
+    expect(cjkFace("zhTW")).toBe("TC");
+    expect(cjkFace("zhHK")).toBe("TC");
+    expect(cjkFace("enUS")).toBeNull();
+    expect(cjkFace("ruRU")).toBeNull();
+  });
+
+  it("leaves a Chinese or Japanese page's own lines to the page's language", () => {
+    registerLanguages([japanese]);
+    expect(interfaceFace("deDE", "zhCN")).toBe("SC");
+    expect(interfaceFace("zhTW", "zhCN")).toBeNull();
+    expect(interfaceFace("zhCN", "jaJP")).toBeNull();
+    expect(interfaceFace("deDE", "enUS")).toBeNull();
   });
 
   it("never lets a registration overwrite a built-in", () => {

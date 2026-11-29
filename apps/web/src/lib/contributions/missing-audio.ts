@@ -11,8 +11,9 @@
  * Server-side only: it writes.
  */
 import { db, queryIn } from "@/lib/db";
-import { BASE_LANG, isLang, type Lang } from "@/lib/lang";
-import { memoByTeamLang } from "@/lib/memo";
+import { BASE_LANG, type Lang } from "@/lib/lang";
+import { knownLang } from "@/lib/languages/catalogue";
+import { memoOn } from "@/lib/memo";
 import { corpus, isCorpusEmpty } from "@/lib/quests/catalogue";
 import { matchingLines } from "@/lib/search";
 import { ownerOrAll } from "@/lib/teams/store";
@@ -37,9 +38,10 @@ export function installIdFrom(value: unknown): string | null {
  * `pack` is the language the player hears (BaseFields in each module's Contribute.lua),
  * `packVersion` that pack's .toc version or "none".
  */
-export function hitFrom(submission: Submission, lineId: string): MissingAudioHit | null {
+export async function hitFrom(submission: Submission, lineId: string): Promise<MissingAudioHit | null> {
   const packLang = submission.meta.pack;
-  if (!isLang(packLang)) return null;
+  // Read from the table where this process does not know it yet: a team's language is a row.
+  if (!(await knownLang(packLang))) return null;
   const version = submission.meta.packVersion;
   const packVersion = version && /^[\w.+-]{1,32}$/.test(version) ? version : null;
   return { lineId, packLang, packVersion };
@@ -77,7 +79,7 @@ export type MissingAudioRow = {
 /** Rows the page shows: the head of the list is what to voice next, the tail can wait. */
 export const RANKING_LIMIT = 200;
 
-const hiddenKey = Symbol.for("spoken.quests-hidden-by-default.by-lang");
+const hiddenKey = Symbol.for("spoken.quests-hidden-by-default");
 
 /**
  * Every line id in `lang` none of whose rows the explorer's filters show by default, under its
@@ -88,7 +90,7 @@ const hiddenKey = Symbol.for("spoken.quests-hidden-by-default.by-lang");
  */
 async function hiddenByDefaultLineIds(lang: Lang): Promise<ReadonlySet<string>> {
   const quests = await corpus(lang);
-  return memoByTeamLang(hiddenKey, lang, quests.lines, () => {
+  return memoOn(hiddenKey, quests.lines, () => {
     const shown = new Set(matchingLines(quests, new Set()).map((line) => line.lineId));
     const hidden = new Map<string, boolean>();
     for (const line of quests.lines) {
@@ -101,7 +103,7 @@ async function hiddenByDefaultLineIds(lang: Lang): Promise<ReadonlySet<string>> 
 
 /** The lines the ranking leaves out, as the explorer hides them by default. None for a language with no catalogue. */
 async function hiddenLines(packLang: string): Promise<string[]> {
-  if (!isLang(packLang)) return [];
+  if (!(await knownLang(packLang))) return [];
   try {
     return [...(await hiddenByDefaultLineIds(packLang))];
   } catch (error) {

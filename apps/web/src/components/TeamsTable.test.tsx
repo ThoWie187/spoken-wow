@@ -61,6 +61,7 @@ const team = (langs: Lang[]) => ({
   ownStorage: true,
   official: true,
   langs,
+  base: false,
   members: [],
   deleting: null,
 });
@@ -82,6 +83,7 @@ const preview = (overrides: Record<string, unknown> = {}) => ({
       "regeneration_job", "regeneration_batch", "regeneration_pause", "queue_dismissal", "take_ack", "take", "recording",
       "line_flag", "line_issue_line", "line_issue", "line_ignore", "line_override", "text_override", "voice_assignment",
       "voice", "voice_clone", "voice_sample", "fish_reference", "generation_setting_locale", "generation_setting",
+      "npc_direction_locale",
       "lexicon_change", "pronunciation_lexicon_locale", "pronunciation_lexicon", "release_run", "archive_object",
       "storage_move", "storage_backend", "activity", "report",
     ].map((table) => [table, 0]),
@@ -99,8 +101,13 @@ function answer(body: unknown) {
   );
 }
 
-test("any team can be deleted but English's", () => {
-  render(<TeamsTable initial={[team(["deDE" as Lang]), { ...team(["enUS" as Lang]), id: "e", slug: "english" }]} languages={languages} />);
+test("any team can be deleted but English's first", () => {
+  render(
+    <TeamsTable
+      initial={[team(["enUS" as Lang]), { ...team(["enUS" as Lang]), id: "e", slug: "english", base: true }]}
+      languages={languages}
+    />,
+  );
   expect((screen.getByRole("button", { name: "Delete spare" }) as HTMLButtonElement).disabled).toBe(false);
   expect((screen.getByRole("button", { name: "Delete english" }) as HTMLButtonElement).disabled).toBe(true);
 });

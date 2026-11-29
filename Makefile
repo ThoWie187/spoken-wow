@@ -24,6 +24,7 @@ LUA ?= $(shell command -v luajit || command -v lua5.1)
         release-spoken-all release-spoken-all-dry \
         descriptions descriptions-check descriptions-published \
         character-models dungeons bosses-extract bosses-export bosses-check bosses-sync bosses-check-synced \
+        bosses-cameras bosses-nudges \
         bosses-pull-live bosses-sounds bosses-lookup bosses-validate-audio bosses-package-audio \
         bosses-full-release bosses-upload-dry bosses-upload bosses-icon \
         audio-release audio-release-dry \
@@ -57,6 +58,7 @@ test-player: ## Run the addons' Lua tests (needs luajit)
 	@$(LUA) tests/lua/text_packs_test.lua
 	@$(LUA) tests/lua/interface_packs_test.lua
 	@$(LUA) tests/lua/interface_strings_test.lua
+	@$(LUA) tests/lua/developer_tooltip_test.lua
 	@$(LUA) tests/lua/quest_dispatch_test.lua
 	@$(LUA) tests/lua/quest_autoplay_test.lua
 	@$(LUA) tests/lua/gossip_part_test.lua
@@ -79,14 +81,22 @@ test-player: ## Run the addons' Lua tests (needs luajit)
 	@$(LUA) tests/lua/background_sound_test.lua
 	@$(LUA) tests/lua/parts_test.lua
 	@$(LUA) tests/lua/settings_ux_test.lua
+	@$(LUA) tests/lua/profile_transfer_test.lua
+	@$(LUA) tests/lua/settings_controller_test.lua
 	@$(LUA) tests/lua/settings_art_test.lua
-	@for lang in enUS deDE esES esMX frFR ptBR ruRU koKR zhCN zhTW itIT viVN; do $(LUA) tests/lua/settings_fit_test.lua $$lang || exit 1; done
+	@$(LUA) tests/lua/compendium_gamepad_test.lua
+	@$(LUA) tests/lua/settings_gamepad_test.lua
+	@$(LUA) tests/lua/quests_gamepad_copy_test.lua
+	@for lang in enUS deDE esES esMX frFR ptBR ruRU koKR zhCN zhTW; do $(LUA) tests/lua/settings_fit_test.lua $$lang || exit 1; done
 	@$(LUA) tests/lua/settings_audit_test.lua
 	@$(LUA) tests/lua/queue_test.lua
+	@$(LUA) tests/lua/queue_pieces_test.lua
 	@$(LUA) tests/lua/battlegrounds_test.lua
 	@$(LUA) tests/lua/secret_values_test.lua
 	@$(LUA) tests/lua/developer_hooks_test.lua
 	@$(LUA) tests/lua/developer_log_test.lua
+	@$(LUA) tests/lua/developer_text_test.lua
+	@$(LUA) tests/lua/developer_camera_test.lua
 	@$(LUA) tests/lua/quests_log_test.lua
 	@$(LUA) tests/lua/sources_test.lua
 	@$(LUA) tests/lua/api_contract_test.lua
@@ -95,12 +105,14 @@ test-player: ## Run the addons' Lua tests (needs luajit)
 	@$(LUA) tests/lua/client_variant_test.lua
 	@$(LUA) tests/lua/interface_numbers_test.lua
 	@$(LUA) tests/lua/contribute_box_test.lua
+	@$(LUA) tests/lua/feedback_test.lua
 	@$(LUA) tests/lua/quests_contribute_test.lua
 	@$(LUA) tests/lua/npc_model_test.lua
 	@$(LUA) tests/lua/player_frame_test.lua
 	@$(LUA) tests/lua/snap_test.lua
 	@$(LUA) tests/lua/player_dialogueui_style_test.lua
 	@$(LUA) tests/lua/minimal_window_test.lua
+	@$(LUA) tests/lua/narrators_test.lua
 	@$(LUA) tests/lua/ellesmere_look_test.lua
 	@$(LUA) tests/lua/text_only_test.lua
 	@$(LUA) tests/lua/places_aliases_test.lua
@@ -131,6 +143,7 @@ test-player: ## Run the addons' Lua tests (needs luajit)
 	@$(LUA) tests/lua/places_area_at_test.lua
 	@$(LUA) tests/lua/places_openmap_test.lua
 	@$(LUA) tests/lua/places_discovery_test.lua
+	@$(LUA) tests/lua/places_shared_history_test.lua
 	@$(LUA) tests/lua/subtitle_pages_test.lua
 	@$(LUA) tests/lua/defaults_test.lua
 	@$(LUA) tests/lua/scroll_mode_upgrade_test.lua
@@ -138,6 +151,7 @@ test-player: ## Run the addons' Lua tests (needs luajit)
 	@$(LUA) tests/lua/names_test.lua
 	@$(LUA) tests/lua/packs_test.lua
 	@$(LUA) tests/lua/quests_options_test.lua
+	@$(LUA) tests/lua/quests_account_history_test.lua
 	@$(LUA) tests/lua/quests_dialogueui_test.lua
 	@$(LUA) tests/lua/quests_immersion_test.lua
 	@$(LUA) tests/lua/readables_source_test.lua
@@ -173,6 +187,7 @@ test-player: ## Run the addons' Lua tests (needs luajit)
 	@$(LUA) tests/lua/places_forever_places_test.lua
 	@$(LUA) tests/lua/minimap_compartment_test.lua
 	@$(LUA) tests/lua/bronze_rings_test.lua
+	@$(LUA) tests/lua/round_button_press_test.lua
 	@$(LUA) tests/lua/module_globals_test.lua
 
 # Rewrite the envelope fixtures the TypeScript reader is tested against. A diff here is the
@@ -201,11 +216,13 @@ test: test-player ## Everything: the site, the Node and Python pipelines, the ad
 	  echo "No venv at pipelines/quests/.venv -- see the comment above 'test' in the Makefile"; \
 	  exit 1; }
 	@cd pipelines/quests && ./.venv/bin/python -m pytest -q
+	@python3 -m unittest discover -s pipelines/places/tools/bosses -p "test_*.py"
 
 lint: ## The checks CI gates on
 	@pnpm -r typecheck
 	@node scripts/check-addon-xml.mjs
 	@./scripts/spoken/check-changelog.sh
+	@./scripts/manager/check-changelog.sh
 	@node pipelines/places/tools/validate.mjs
 	@node scripts/descriptions.mjs --check
 	@node pipelines/places/tools/locale/check-strings.mjs
@@ -256,6 +273,13 @@ bosses-export: ## Write Spoken_Bosses' Bosses, Creatures and Stories Lua from th
 	@node pipelines/places/tools/bosses/export.mjs
 bosses-check: ## Confirm the committed Spoken_Bosses data matches the database
 	@node pipelines/places/tools/bosses/export.mjs --check
+
+# The game frames each boss model itself: Cameras.lua holds only the lens and each display's model file, read
+# from the Forever tables in ~/Documents/forever-db/csv (see docs/places/BOSSES.md).
+bosses-cameras: ## Write Spoken_Bosses' Data/Cameras.lua (the lens and each display's model file)
+	@python3 pipelines/places/tools/bosses/model_cameras.py
+bosses-nudges: ## Write Spoken_Bosses' Data/CameraNudges.lua from the saved edits (FILE=Spoken_Developer.lua)
+	@python3 pipelines/places/tools/bosses/import_edits.py $(FILE)
 
 include make/droplet.mk
 

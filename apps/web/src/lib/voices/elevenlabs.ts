@@ -40,7 +40,7 @@ function config(options: ElevenLabsOptions = {}) {
  * to what went wrong — a plan without cloning, a duplicate name, an unusable sample. Losing
  * it behind a generic message would make every failure a support ticket.
  */
-async function failure(response: Response, what: string): Promise<Error> {
+export async function failure(response: Response, what: string): Promise<Error> {
   const body = await response.text().catch(() => "");
   return new Error(`${what} failed (${response.status}): ${body.slice(0, 300)}`);
 }
@@ -280,9 +280,9 @@ export type DictionaryLocator = { dictionaryId: string; versionId: string };
  * and keep getting the current rules. This function runs only when no id is configured, and
  * the id it returns is the one to adopt.
  *
- * The rules are phoneme rules, and phoneme rules are honoured by eleven_v3 and
- * eleven_flash_v2 only. This function does not check the model: the dictionary is worth
- * uploading regardless, and the model can change afterwards without re-uploading.
+ * The rules are phoneme rules, honoured only by the models in PHONEME_SYNTAX. This function
+ * does not check the model: the dictionary is worth uploading regardless, and the model can
+ * change afterwards without re-uploading.
  */
 export async function createPronunciationDictionary(
   name: string,
@@ -442,4 +442,83 @@ export async function deleteVoice(
     headers: { "xi-api-key": apiKey },
   });
   if (!response.ok) throw await failure(response, `deleting voice ${voiceId}`);
+}
+
+export type DesignedPreview = { generatedVoiceId: string; audio: Buffer };
+
+/**
+ * Voice Design: previews of a voice made from a description alone. Nothing is created in the
+ * account until one is saved (createDesignedVoice), and no audio is ever sent.
+ */
+export async function designPreviews(
+  input: { prompt: string; text: string },
+  options: ElevenLabsOptions = {},
+): Promise<DesignedPreview[]> {
+  const { apiKey, baseUrl, fetchImpl } = config(options);
+  const response = await fetchImpl(`${baseUrl}/v1/text-to-voice/design`, {
+    method: "POST",
+    headers: { "xi-api-key": apiKey, "Content-Type": "application/json" },
+    body: JSON.stringify({ voice_description: input.prompt, text: input.text, model_id: "eleven_ttv_v3" }),
+  });
+  return previewsOf(response, "designing a voice");
+}
+
+/** The previews Voice Design and Voice Remix answer with, their audio decoded. */
+async function previewsOf(response: Response, what: string): Promise<DesignedPreview[]> {
+  if (!response.ok) throw await failure(response, what);
+  const body = (await response.json()) as { previews?: { generated_voice_id?: string; audio_base_64?: string }[] };
+  const previews = (body.previews ?? []).flatMap((preview) =>
+    preview.generated_voice_id && preview.audio_base_64
+      ? [{ generatedVoiceId: preview.generated_voice_id, audio: Buffer.from(preview.audio_base_64, "base64") }]
+      : [],
+  );
+  if (previews.length === 0) throw new Error(`ElevenLabs returned no previews ${what}`);
+  return previews;
+}
+
+/** Voice Remix's settings, as ElevenLabs names them; unset ones take its defaults. */
+export type RemixOptions = {
+  promptStrength?: number | null;
+  guidanceScale?: number | null;
+  loudness?: number | null;
+  seed?: number | null;
+};
+
+/** Variants of one of the account's own voices, changed as the description says. */
+export async function remixPreviews(
+  input: { voiceId: string; changes: string; text: string } & RemixOptions,
+  options: ElevenLabsOptions = {},
+): Promise<DesignedPreview[]> {
+  const { apiKey, baseUrl, fetchImpl } = config(options);
+  const body: Record<string, unknown> = { voice_description: input.changes, text: input.text };
+  if (input.promptStrength != null) body.prompt_strength = input.promptStrength;
+  if (input.guidanceScale != null) body.guidance_scale = input.guidanceScale;
+  if (input.loudness != null) body.loudness = input.loudness;
+  if (input.seed != null) body.seed = input.seed;
+  const response = await fetchImpl(`${baseUrl}/v1/text-to-voice/${encodeURIComponent(input.voiceId)}/remix`, {
+    method: "POST",
+    headers: { "xi-api-key": apiKey, "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  });
+  return previewsOf(response, "remixing a voice");
+}
+
+export async function createDesignedVoice(
+  input: { name: string; prompt: string; generatedVoiceId: string },
+  options: ElevenLabsOptions = {},
+): Promise<string> {
+  const { apiKey, baseUrl, fetchImpl } = config(options);
+  const response = await fetchImpl(`${baseUrl}/v1/text-to-voice`, {
+    method: "POST",
+    headers: { "xi-api-key": apiKey, "Content-Type": "application/json" },
+    body: JSON.stringify({
+      voice_name: input.name,
+      voice_description: input.prompt,
+      generated_voice_id: input.generatedVoiceId,
+    }),
+  });
+  if (!response.ok) throw await failure(response, `saving the voice "${input.name}"`);
+  const body = (await response.json()) as { voice_id?: string };
+  if (!body.voice_id) throw new Error(`ElevenLabs saved "${input.name}" but returned no voice_id`);
+  return body.voice_id;
 }

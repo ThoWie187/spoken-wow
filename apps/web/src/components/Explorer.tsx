@@ -22,6 +22,7 @@ import RegenerationPanel from "./RegenerationPanel";
 import SearchBar from "./SearchBar";
 import TeamPicker from "./TeamPicker";
 import { Loading, Refreshing } from "@/components/Loading";
+import { useUiText } from "@/components/UiTextProvider";
 import { Button } from "@/components/ui/button";
 import { audioStateFromParams } from "@/lib/audio-state";
 import { useSession } from "@/lib/auth-client";
@@ -48,6 +49,7 @@ import { useCan } from "@/components/useCan";
 import { useHistoryMode } from "@/components/useHistoryMode";
 import { canConfigureGeneration, isAdmin } from "@/lib/permissions";
 import { isVoiceable } from "@/lib/text-gate";
+import { fill } from "@/lib/site-text/format";
 import { isModelVoice } from "@/lib/voices/voices";
 import type { Filter, LineFilters, ResultLine, SearchResult } from "@/lib/search";
 import { fetchRows, patchRows } from "@/lib/row-refresh";
@@ -75,8 +77,10 @@ function filterParams(filters: LineFilters): URLSearchParams {
   if (filters.voice) params.set("voice", filters.voice);
   if (filters.source?.length) params.set("source", filters.source.join(","));
   if (filters.npcType) params.set("type", filters.npcType);
+  if (filters.zone !== undefined) params.set("zone", String(filters.zone));
   if (filters.client && filters.client !== DEFAULT_CLIENT_FILTER) params.set("client", filters.client);
   if (filters.narration) params.set("narration", "1");
+  if (filters.noNarrator) params.set("nonarrator", "1");
   if (filters.line) params.set("line", filters.line);
   if (filters.overridden) params.set("overridden", "1");
   if (filters.ignored) params.set("ignored", "1");
@@ -112,6 +116,7 @@ function questNarrowing(line: ResultLine) {
 
 export default function Explorer({ facets, teams, viewed, home }: { facets: Facets } & TeamView) {
   const router = useRouter();
+  const t = useUiText().catalogue;
   const lang = useLang();
   const params = useSearchParams();
   const pathname = usePathname();
@@ -153,8 +158,11 @@ export default function Explorer({ facets, teams, viewed, home }: { facets: Face
       voice: params.get("voice") ?? undefined,
       source: sourcesFromParam(params.get("source")),
       npcType: (params.get("type") as LineFilters["npcType"]) ?? undefined,
+      // Only a zone on offer, as the server reads it: an unknown one would show as a filter in force.
+      zone: facets.zones.find((zone) => String(zone.uiMapID) === params.get("zone"))?.uiMapID,
       client: clientFilterOf(params.get("client")),
       narration: params.get("narration") === "1",
+      noNarrator: params.get("nonarrator") === "1",
       line: params.get("line") ?? undefined,
       overridden: params.get("overridden") === "1",
       ignored: params.get("ignored") === "1",
@@ -170,7 +178,7 @@ export default function Explorer({ facets, teams, viewed, home }: { facets: Face
       maxLevel: levelFromParam(params.get("maxLevel")),
       playerGender: (["m", "f"] as const).find((value) => value === params.get("playerGender")),
     }),
-    [params, urlQuery],
+    [params, urlQuery, facets.zones],
   );
 
   const [query, setQuery] = useState(urlQuery);
@@ -316,7 +324,9 @@ export default function Explorer({ facets, teams, viewed, home }: { facets: Face
         ...("voice" in next ? { voice: next.voice } : {}),
         ...("source" in next ? { source: next.source?.join(",") } : {}),
         ...("npcType" in next ? { type: next.npcType } : {}),
+        ...("zone" in next ? { zone: next.zone === undefined ? undefined : String(next.zone) } : {}),
         ...("narration" in next ? { narration: next.narration ? "1" : undefined } : {}),
+        ...("noNarrator" in next ? { nonarrator: next.noNarrator ? "1" : undefined } : {}),
         ...("client" in next ? { client: next.client === DEFAULT_CLIENT_FILTER ? undefined : next.client } : {}),
         ...("line" in next ? { line: next.line } : {}),
         ...("overridden" in next ? { overridden: next.overridden ? "1" : undefined } : {}),
@@ -471,7 +481,7 @@ export default function Explorer({ facets, teams, viewed, home }: { facets: Face
       );
       if (!response?.ok) {
         const body = (await response?.json().catch(() => ({}))) as { error?: string } | undefined;
-        setQueueNote(body?.error ?? "Could not take the speaker off.");
+        setQueueNote(body?.error ?? t.speakerFailed);
         return;
       }
       void refreshRows((row) => row.lineId === line.lineId || row.audioPath === line.audioPath);
@@ -740,7 +750,7 @@ export default function Explorer({ facets, teams, viewed, home }: { facets: Face
     if (!result) {
       // No reason offered because none was given: the route refused for a cause this
       // response does not carry, and inventing one would be a guess dressed as an answer.
-      setQueueNote("Could not queue the batch.");
+      setQueueNote(t.queueFailed);
     } else if ("error" in result) {
       setQueueNote(result.error);
     } else if (result.skipped > 0) {
@@ -874,10 +884,10 @@ export default function Explorer({ facets, teams, viewed, home }: { facets: Face
         {filters.line && (
           <div className="text-muted-foreground mt-3 flex items-center gap-2 rounded-md border border-amber-500/40 bg-amber-500/10 px-3 py-1.5 text-xs">
             <span>
-              Showing one line: <span className="font-mono">{filters.line}</span>
+              {t.showingOne} <span className="font-mono">{filters.line}</span>
             </span>
             <Button size="xs" variant="ghost" onClick={() => updateFilters({ line: undefined })}>
-              Show everything
+              {t.showEverything}
             </Button>
           </div>
         )}
@@ -888,14 +898,14 @@ export default function Explorer({ facets, teams, viewed, home }: { facets: Face
               corpus-wide count is what the "pronunciation moved" filter is for. */}
           {showRegenerate && marked > 0 && (
             <span className="flex items-center gap-1 text-sm text-amber-300">
-              {marked} pronunciation on this page
+              {fill(t.markedHere, { n: marked })}
               <Button size="xs" variant="ghost" onClick={() => void clearAllDirty()}>
-                clear all matching
+                {t.clearAllMatching}
               </Button>
             </span>
           )}
           {showRegenerate && result && result.total > 0 && (
-            <BatchGenerate total={result.total} state={filters.state} noun={["line", "lines"]} onClick={() => void requestBatch()} />
+            <BatchGenerate total={result.total} state={filters.state} noun="line" onClick={() => void requestBatch()} />
           )}
         </div>
 
@@ -929,15 +939,15 @@ export default function Explorer({ facets, teams, viewed, home }: { facets: Face
               <thead>
                 <tr>
                   <th>
-                    <span className="sr-only">Play</span>
+                    <span className="sr-only">{t.columns.play}</span>
                   </th>
-                  <th>Line</th>
-                  <th>Quest</th>
-                  <th>Audio</th>
-                  {showMadeBy && <th>Made by</th>}
-                  {showRecordings && <th>Voice actor</th>}
+                  <th>{t.columns.line}</th>
+                  <th>{t.columns.quest}</th>
+                  <th>{t.columns.audio}</th>
+                  {showMadeBy && <th>{t.columns.madeBy}</th>}
+                  {showRecordings && <th>{t.columns.voiceActor}</th>}
                   <th>
-                    <span className="sr-only">Actions</span>
+                    <span className="sr-only">{t.columns.actions}</span>
                   </th>
                 </tr>
               </thead>
@@ -992,7 +1002,7 @@ export default function Explorer({ facets, teams, viewed, home }: { facets: Face
           </div>
         )}
 
-        {result && result.lines.length === 0 && <p className="cat-empty">No lines match this search.</p>}
+        {result && result.lines.length === 0 && <p className="cat-empty">{t.empty}</p>}
       </div>
 
       <div className="bs-wide">
@@ -1003,8 +1013,8 @@ export default function Explorer({ facets, teams, viewed, home }: { facets: Face
         />
 
         <p className="text-muted-foreground mt-6 flex flex-wrap items-center gap-1.5 text-xs">
-          <Key>/</Key> search · <Key>space</Key> play/pause · <Key>j</Key> <Key>k</Key> next
-          and previous line on this page
+          <Key>/</Key> {t.shortcuts.search} · <Key>space</Key> {t.shortcuts.playPause} · <Key>j</Key> <Key>k</Key> {" "}
+          {t.shortcuts.step}
         </p>
       </div>
 

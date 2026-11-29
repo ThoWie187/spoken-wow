@@ -1,6 +1,8 @@
 import "server-only";
 
-import TeamPicker from "@/components/TeamPicker";
+import { cache } from "react";
+
+import TeamPicker, { BannerShown } from "@/components/TeamPicker";
 import { Contained } from "@/components/Width";
 import type { Lang } from "@/lib/lang";
 import { isAdmin } from "@/lib/permissions";
@@ -17,7 +19,7 @@ export type Acting = { teams: TeamChoice[]; team: TeamChoice };
  * everyone who is not a site owner, nothing else is read, and an English page still renders
  * with the database down.
  */
-export async function actingIn(lang: Lang): Promise<Acting | null> {
+export const actingIn = cache(async (lang: Lang): Promise<Acting | null> => {
   const slug = (await currentChoice())[lang];
   if (!slug) return null;
   // Without the banner rather than without the page: a kept entry must not make an English page
@@ -31,7 +33,7 @@ export async function actingIn(lang: Lang): Promise<Acting | null> {
   } catch {
     return null;
   }
-}
+});
 
 /** On every page of the language, which team the site owner works as, with the picker to change it. */
 export default function ActingBanner({ teams, team }: Acting) {
@@ -39,12 +41,16 @@ export default function ActingBanner({ teams, team }: Acting) {
     <div className="bg-muted/40 border-b">
       <Contained className="flex flex-wrap items-center gap-x-4 py-2 text-sm">
         <p className="font-medium">{`Working as ${team.name}`}</p>
-        <TeamPicker
-          teams={teams}
-          viewed={{ team: team.id, slug: team.slug, name: team.name, own: true }}
-          home={team.slug}
-          className=""
-        />
+        {/* The layout marks every page as below the banner, this one included: without this
+            reset the banner's picker hides itself too, and no picker is left to switch back. */}
+        <BannerShown shown={false}>
+          <TeamPicker
+            teams={teams}
+            viewed={{ team: team.id, slug: team.slug, name: team.name, own: true }}
+            home={team.slug}
+            className=""
+          />
+        </BannerShown>
       </Contained>
     </div>
   );

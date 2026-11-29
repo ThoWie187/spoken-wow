@@ -12,6 +12,7 @@ import { ArrowLeft, Pause, Pencil, Play, RefreshCw, Undo2 } from "lucide-react";
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 
 import { useLang } from "@/components/LangProvider";
+import { useUiText } from "@/components/UiTextProvider";
 import { ACCEPT_TONE, LiteButton, REJECT_TONE } from "@/components/LiteControls";
 import Link from "@/components/LocaleLink";
 import OverrideDialog from "@/components/OverrideDialog";
@@ -33,19 +34,16 @@ import { withLang, type Lang } from "@/lib/lang";
 import { explorerHref } from "@/lib/links";
 import { resolveReport } from "@/lib/reports/client";
 import { detailOf, fileOf, regenerateLine, searchPath, type SourceLine } from "@/lib/reports/detail";
-import { CATEGORY_COLUMN, SOURCE_LABELS, STATUS_LABELS, type Report, type Status } from "@/lib/reports/reports";
+import { CATEGORY_COLUMN, SOURCE_LABELS, type Report, type Status } from "@/lib/reports/reports";
 import type { ReportGroup } from "@/lib/reports/rows";
 import type { ResultLine as QuestLine } from "@/lib/search";
 import type { Source } from "@/lib/sections";
 import { cn, endsSelection } from "@/lib/utils";
 import type { ResultLine as ZoneLine } from "@/lib/places/search";
 import type { ResultLine as BossLine } from "@/lib/bosses/search";
+import { fill } from "@/lib/site-text/format";
 import { placesSection } from "@/components/places/sections";
 import { bossesSection } from "@/components/bosses/sections";
-
-// No facets: the card shows one line, with nothing to narrow.
-const PLACES = placesSection();
-const BOSSES = bossesSection();
 
 /** Enough to read a typical complaint whole without pushing the actions off a phone screen. */
 const PREVIEW = 3;
@@ -56,18 +54,11 @@ type Answer = Exclude<Status, "open"> | "skip";
 type Busy = Answer | "regenerate" | null;
 
 /** The completion row, left to right, with each answer's key. */
-const ANSWERS: { answer: Answer; label: string; done: string; busy: string; key: string; tone?: string }[] = [
-  { answer: "fixed", label: STATUS_LABELS.fixed, done: STATUS_LABELS.fixed, busy: "Saving…", key: "f", tone: ACCEPT_TONE },
-  {
-    answer: "not_an_issue",
-    label: STATUS_LABELS.not_an_issue,
-    done: STATUS_LABELS.not_an_issue,
-    busy: "Saving…",
-    key: "n",
-    tone: REJECT_TONE,
-  },
-  { answer: "minor", label: STATUS_LABELS.minor, done: STATUS_LABELS.minor, busy: "Saving…", key: "m" },
-  { answer: "skip", label: "Skip", done: "Skipped", busy: "Skipping…", key: "s" },
+const ANSWERS: { answer: Answer; word: keyof ReturnType<typeof useUiText>["reports"]["answers"]; key: string; tone?: string }[] = [
+  { answer: "fixed", word: "fixed", key: "f", tone: ACCEPT_TONE },
+  { answer: "not_an_issue", word: "notAnIssue", key: "n", tone: REJECT_TONE },
+  { answer: "minor", word: "minor", key: "m" },
+  { answer: "skip", word: "skip", key: "s" },
 ];
 
 /** A line not fetched yet is absent; null is a line the corpus no longer has. */
@@ -111,7 +102,11 @@ export default function SortQueue({
   /** The section's released pack versions by language, to flag a report heard on an old pack. */
   latestPacks: PackVersions;
 }) {
+  const t = useUiText();
   const lang = useLang();
+  // No facets: the card shows one line, with nothing to narrow.
+  const places = placesSection([], t.sectionLabels.places);
+  const bosses = bossesSection([], t.sectionLabels.bosses);
   // Held from the first render: a refresh while sorting brings back a list without the lines
   // already answered, and the position would then point past the card on screen.
   const [groups] = useState(initial);
@@ -219,19 +214,19 @@ export default function SortQueue({
 
   async function resolve(current: ReportGroup, status: Exclude<Status, "open">): Promise<string | null> {
     const failed = await failedToSet(current.reports, status);
-    return failed ? `${failed} of ${current.reports.length} didn't save. Try again.` : null;
+    return failed ? fill(t.reports.didntSave, { failed, total: current.reports.length }) : null;
   }
 
   async function skip(current: ReportGroup): Promise<string | null> {
     // A line answered earlier is reopened first: only open reports can be skipped, and a
     // skipped line is one still waiting for somebody.
-    if (answer && (await failedToSet(current.reports, "open"))) return "Couldn't reopen the reports. Try again.";
+    if (answer && (await failedToSet(current.reports, "open"))) return t.reports.reopenFailed;
     const response = await fetch(withLang(lang, "/api/reports/skip"), {
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify({ ids: current.reports.map((report) => report.id) }),
     }).catch(() => null);
-    return response?.ok ? null : "Couldn't skip. Try again.";
+    return response?.ok ? null : t.reports.skipFailed;
   }
 
   async function regenerate(lineId: string) {
@@ -243,10 +238,10 @@ export default function SortQueue({
     const result = await regenerateLine(source, lineId, lang);
     setBusy(null);
     setRegenerating(null);
-    if ("error" in result) return setError(`Regenerate failed: ${result.error}`);
+    if ("error" in result) return setError(fill(t.reports.regenerateFailed, { error: result.error }));
 
     setVersions((current) => ({ ...current, [lineId]: result.version }));
-    setNotice({ lineId, text: "New take saved." });
+    setNotice({ lineId, text: t.reports.takeSaved });
     if (pickedId.current === lineId) playWhenReady.current = true;
     // Refetched rather than patched: a line that had no take until now only gains its audio
     // path from the search.
@@ -303,10 +298,10 @@ export default function SortQueue({
       size="sm"
       onClick={previous}
       disabled={index === 0 || busy !== null}
-      title="Go back to the last line and change its answer"
+      title={t.reports.goBack}
     >
       <Undo2 />
-      Previous
+      {t.reports.previous}
       <Hint>[P]</Hint>
     </Button>
   );
@@ -314,14 +309,14 @@ export default function SortQueue({
   if (!group) {
     return (
       <main className="mx-auto flex max-w-xl flex-col items-center px-4 pt-16 pb-24 text-center">
-        <p className="text-2xl font-semibold">All sorted</p>
+        <p className="text-2xl font-semibold">{t.reports.allSorted}</p>
         <p className="text-muted-foreground mt-2 text-sm">
-          No open {SOURCE_LABELS[source].toLowerCase()} reports left in your queue.
+          {t.reports.allSortedLede}
         </p>
         <div className="mt-6 flex items-center gap-4 text-sm">
           {index > 0 ? previousButton : null}
           <Link href="/reports/sort" className="underline underline-offset-2">
-            Back to sections
+            {t.reports.backToSections}
           </Link>
         </div>
       </main>
@@ -334,7 +329,7 @@ export default function SortQueue({
     <main className="mx-auto flex max-w-xl flex-col gap-4 px-4 pt-4 pb-56">
       <header className="flex flex-col gap-2">
         <div className="flex items-center gap-2">
-          <Link href="/reports/sort" aria-label="Back to sections" className="hover:bg-muted -ml-2 rounded-md p-2">
+          <Link href="/reports/sort" aria-label={t.reports.backToSections} className="hover:bg-muted -ml-2 rounded-md p-2">
             <ArrowLeft className="size-5" />
           </Link>
           <span className="flex-1 font-medium">{SOURCE_LABELS[source]}</span>
@@ -350,14 +345,27 @@ export default function SortQueue({
 
       {answer ? (
         <p className="bg-muted rounded-lg px-3 py-2 text-sm">
-          Answered <span className="font-medium">{ANSWERS.find((each) => each.answer === answer)!.done}</span>.
-          Pick another answer below to change it.
+          {t.reports.answered}{" "}
+          <span className="font-medium">
+            {t.reports.answers[
+              answer === "fixed"
+                ? "fixed"
+                : answer === "not_an_issue"
+                  ? "notAnIssue"
+                  : answer === "minor"
+                    ? "minor"
+                    : "skipped"
+            ]}
+          </span>
+          . {t.reports.pickAnother}
         </p>
       ) : null}
 
       {ids.length === 0 ? (
         <section className="bg-card flex flex-col gap-2 rounded-xl border p-4">
-          <p className="font-medium">{group.reports[0].target ? "No line picked" : "About the project"}</p>
+          <p className="font-medium">
+            {group.reports[0].target ? t.reports.noLinePicked : t.reports.aboutProject}
+          </p>
           {group.reports[0].target ? (
             <p className="text-muted-foreground font-mono text-xs break-all">{group.reports[0].target}</p>
           ) : null}
@@ -365,8 +373,12 @@ export default function SortQueue({
       ) : null}
       {!group.reports[0].lineId && ids.length > 0 ? (
         <p className="text-muted-foreground text-sm">
-          Filed against <span className="font-mono">{group.reports[0].target}</span> without a line picked.{" "}
-          {ids.length === 1 ? "One line answers to it:" : `All ${ids.length} lines that answer to it:`}
+          {t.reports.filedWithout.split("{target}")[0]}
+          <span className="font-mono">{group.reports[0].target}</span>
+          {t.reports.filedWithout.split("{target}")[1]}{" "}
+          {ids.length === 1
+            ? t.reports.oneLineAnswers
+            : fill(t.reports.allLinesAnswer, { n: ids.length })}
         </p>
       ) : null}
       {ids.map((id, at) => (
@@ -418,7 +430,7 @@ export default function SortQueue({
             onFixed={() => {
               // The accept rewrote a line's text, not its take: it is voiced again only on Regenerate.
               // Which line is the server's choice, so the notice and the reload are the card's.
-              setNotice({ lineId: null, text: "Text updated from the report. Regenerate to voice it." });
+              setNotice({ lineId: null, text: t.reports.textUpdated });
               for (const id of ids) void load(id);
             }}
           />
@@ -458,7 +470,7 @@ export default function SortQueue({
               disabled={busy !== null}
               onClick={() => void give(each.answer)}
             >
-              {busy === each.answer ? each.busy : each.label}
+              {busy === each.answer ? t.reports.answers.saving : t.reports.answers[each.word]}
               <Hint>[{each.key.toUpperCase()}]</Hint>
             </LiteButton>
           ))}
@@ -488,12 +500,16 @@ function SourcePlayer({
   version: number | undefined;
   audio: React.RefObject<HTMLAudioElement | null>;
 }) {
+  const words = useUiText().sectionLabels;
+  // No facets: the card shows one line, with nothing to narrow.
+  const places = placesSection([], words.places);
+  const bosses = bossesSection([], words.bosses);
   if (source === "quests") return <QuestsPlayer ref={audio} line={line as QuestLine | null} version={version} />;
   if (source === "places") {
-    return <PlacesPlayer section={PLACES} audioRef={audio} line={line as ZoneLine | null} version={version} />;
+    return <PlacesPlayer section={places} audioRef={audio} line={line as ZoneLine | null} version={version} />;
   }
   if (source === "bosses") {
-    return <PlacesPlayer section={BOSSES} audioRef={audio} line={line as BossLine | null} version={version} />;
+    return <PlacesPlayer section={bosses} audioRef={audio} line={line as BossLine | null} version={version} />;
   }
   return <ReadablesPlayer audioRef={audio} line={line as BookLine | null} version={version} />;
 }
@@ -509,11 +525,26 @@ function EditDialog({
   onClose: () => void;
   onSaved: () => void;
 }) {
+  const words = useUiText().sectionLabels;
   if (source === "places") {
-    return <LoreDialog section={PLACES} line={line as ZoneLine} onClose={onClose} onSaved={onSaved} />;
+    return (
+      <LoreDialog
+        section={placesSection([], words.places)}
+        line={line as ZoneLine}
+        onClose={onClose}
+        onSaved={onSaved}
+      />
+    );
   }
   if (source === "bosses") {
-    return <LoreDialog section={BOSSES} line={line as BossLine} onClose={onClose} onSaved={onSaved} />;
+    return (
+      <LoreDialog
+        section={bossesSection([], words.bosses)}
+        line={line as BossLine}
+        onClose={onClose}
+        onSaved={onSaved}
+      />
+    );
   }
   if (source === "readables") return <PageTextDialog line={line as BookLine} onClose={onClose} onSaved={onSaved} />;
   const done = () => {
@@ -572,18 +603,19 @@ function LineCard({
   onRetry: () => void;
   onRestored: (version: number) => void;
 }) {
+  const t = useUiText();
   const text = detail?.text ?? "";
   const unwritten = detail !== null && detail.text === null;
 
   return (
     <section className={cn("bg-card flex flex-col gap-2 rounded-xl border p-4", ringed && "ring-foreground/40 ring-2")}>
       {looked === undefined ? (
-        <p className="text-muted-foreground text-sm">Looking up the line…</p>
+        <p className="text-muted-foreground text-sm">{t.reports.lookingUp}</p>
       ) : looked === "error" ? (
         <p className="text-sm">
-          Couldn&apos;t load the line.{" "}
+          {t.reports.couldntLoadLine}{" "}
           <button type="button" className="underline underline-offset-2" onClick={onRetry}>
-            Retry
+            {t.reports.retry}
           </button>
         </p>
       ) : line === null || detail === null ? (
@@ -598,7 +630,7 @@ function LineCard({
           {/* The text is the expand control, as each report below is: [X] does the same from
               the keyboard. */}
           {unwritten ? (
-            <p className="text-muted-foreground text-sm italic">No story in this language yet.</p>
+            <p className="text-muted-foreground text-sm italic">{t.reports.noStory}</p>
           ) : (
             <p
               className={cn(
@@ -631,12 +663,12 @@ function LineCard({
       <div className="mt-1 grid grid-cols-3 gap-2">
         <Button variant="outline" className="h-11" disabled={!detail?.audioSrc} onClick={onPlay}>
           {picked && playing ? <Pause /> : <Play />}
-          {picked && playing ? "Pause" : "Play"}
+          {picked && playing ? t.reports.pause : t.reports.play}
           <Hint>[Space]</Hint>
         </Button>
         <Button variant="outline" className="h-11" disabled={!canEdit || busy !== null} onClick={onEdit}>
           <Pencil />
-          Edit
+          {t.reports.editLineButton}
           <Hint>[E]</Hint>
         </Button>
         <Button
@@ -646,18 +678,18 @@ function LineCard({
           onClick={onRegenerate}
           title={
             !canRegenerate
-              ? "You can't regenerate in this language"
+              ? t.reports.cannotRegenerate
               : unwritten
-                ? "No story in this language to voice"
-                : "Regenerate this line"
+                ? t.reports.noStoryToVoice
+                : t.reports.regenerateThis
           }
         >
           <RefreshCw className={cn(regenerating && "animate-spin")} />
-          {regenerating ? "Working…" : "Regenerate"}
+          {regenerating ? t.reports.working : t.reports.regenerate}
           <Hint>[R]</Hint>
         </Button>
       </div>
-      {detail && !detail.audioSrc ? <p className="text-muted-foreground text-xs">No audio on file.</p> : null}
+      {detail && !detail.audioSrc ? <p className="text-muted-foreground text-xs">{t.reports.noAudioOnFile}</p> : null}
       {notice ? <p className="text-xs text-emerald-500">{notice}</p> : null}
     </section>
   );

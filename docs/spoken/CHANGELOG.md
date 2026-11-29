@@ -11,41 +11,140 @@ Spoken Player until 3.0.0, when it became Spoken and took its modules into one d
   together once: greetings heard and NPCs muted under both count, and the settings you last played
   with stay. *([ThoWie187](https://github.com/ThoWie187))*
 - For feature addons: `Spoken:NewSettingsDB(name, defaults, defaultProfile)` is AceDB-3.0's `New`
-  that keeps the character under its realm in the same way.
+  that keeps the character under its realm in the same way. *([ThoWie187](https://github.com/ThoWie187))*
 - **Choose kinds of NPC whose greeting is not read.** The Gossip page has a new section, Greeting
   Not Read For, with flight masters, innkeepers, bankers, trainers, vendors, battlemasters, guild
   masters and spirit healers. A ticked NPC's greeting no longer reads itself and its window offers
   Listen instead. Its quests and the pages you open from its options are still read. All are off
   until you tick one. *([ThoWie187](https://github.com/ThoWie187))*
-- **The minimap right-click menu now uses the client's native menu where available.** Older
-  clients keep the legacy dropdown or Spoken's custom fallback, and the menu also opens from
-  the addon compartment. *([anon1231823](https://github.com/anon1231823))*
-- **Quest pages in Azeroth's Compendium show the progress text**, what the NPC says while a quest
-  is under way, between the description and the completion, with its own Play and Report. A quest
-  a voice pack voices only in its progress now counts for Voiced Only, and shift-click on its row
-  plays it. *([anon1231823](https://github.com/anon1231823))*
-- **A non-English client finds Forever's newer places.** The area names now come from client
-  1.60.1.70959, so the new dungeons' areas and the places Forever renamed match their stories.
-  Dalaran in Korean and Russian, Dire Maul in Spanish and Dreadmaul Post in Russian have no
-  story: the client gives each the name of another place in the same zone. *([svengabr](https://github.com/svengabr))*
-- **Text Language offers the language of every voice pack you have installed**, including one no
-  game client runs in, such as Italian. The captions then show what that pack's voice says. Before,
-  such a language appeared only with a text pack, so an Italian voice came with English words.
-  *([rusty-key](https://github.com/rusty-key))*
-- **When Stop When Window Closes is enabled, unaccepted quest offers and unturned-in quest pages stop
-  when their dialog closes.** Accepted offers and turned-in quest pages continue playing. Gossip
-  audio is unaffected and continues after its window closes; with the option off, quest behavior
-  remains as before. *([anon1231823](https://github.com/anon1231823))*
-  New profiles have the option enabled by default; existing saved choices are kept.
-- **No more Lua error on the world map with Leatrix Maps.** Spoken Bosses no longer tries to
-  make other addons' map frames clickable while it looks for Leatrix's dungeon pins and menu.
-  *([anon1231823](https://github.com/anon1231823))*
-- **Forever's five new dungeons are in the Compendium.** The Bosses tab lists the bosses of the
-  Drowned City, Krol'dok Stronghold, Alcaz Prison, Blackmaw Hold and the Shaper's Terrace. The
-  Places tab lists Krol'dok Stronghold, Blackmaw Hold and the Shaper's Terrace under the zone of
-  their entrance, and entering one counts it as found. Its story is read where your voice pack has
-  it.
+
+## 3.13.2 — 2026-11-27
+
+- **Help choose the next English voices:** Spoken links to spoken.quest/listen in chat when you log in.
+  Turn it off with Hide Voice Feedback Invitation under Contribute & Report. *([rusty-key](https://github.com/rusty-key))*
+- **The game no longer stutters as a line starts or a moment after the last one ends.**
   *([svengabr](https://github.com/svengabr))*
+- **With Stop When Window Closes on, a quest's progress text keeps reading on its reward page,**
+  and gossip and greetings keep reading when the NPC opens its trainer, vendor or quest window. *([anon1231823](https://github.com/anon1231823))*
+- **One more character now shows “Spoken Developer” in its tooltip.** *([anon1231823](https://github.com/anon1231823))*
+- For feature addons: `Spoken:Supports(feature)` says what this Spoken can do, such as
+  `"story:boss"`, and a registration with the wrong arguments now raises at your line.
+  *([rusty-key](https://github.com/rusty-key))*
+- For feature addons: `Spoken:RegisterNarrator` adds a narrator style your addon draws itself, with
+  its own card and settings, and Spoken's captions, portrait and buttons to put in it. *([rusty-key](https://github.com/rusty-key))*
+- For feature addons: `Spoken:GetSpeaker(clip)` says who speaks a line, with their race where
+  Spoken knows it. *([rusty-key](https://github.com/rusty-key))*
+- For feature addons: `Spoken:CreateControl(parent, "pause")` gives a narrator style of your own
+  the Pause button, on lines a pack keeps as sentences. *([rusty-key](https://github.com/rusty-key))*
+- **A Pause button resumes the line from its sentence,** on lines your voice pack keeps as
+  sentences. Play after Stop goes back to the text on screen. *([ScottStevenWhite](https://github.com/ScottStevenWhite))*
+
+## 3.13.1 — 2026-11-25
+
+- For feature addons: `Spoken:PlayStory("quest", questID)`, with `HasStory`, `IsPlayingStory` and
+  `StopStory`, plays a quest's first voiced part, for a quest the Compendium's Quests tab shows.
+  *([Torchlite-bit](https://github.com/Torchlite-bit))*
+- **The minimap button's right-click menu works with the Gamepad UI on,** and the controller keeps
+  working after it closes. *([ArtisanGW](https://github.com/ArtisanGW))*
+- **With the Gamepad UI on, settings dropdowns, Add a Voice and the Compendium's filter keep the
+  controller working after they close.** *([rusty-key](https://github.com/rusty-key))*
+
+## 3.13.0 — 2026-11-25
+
+- **Kaliel's Tracker shows Play on each quest** on Forever, and Show Play Button > Tracker
+  switches it. *([rusty-key](https://github.com/rusty-key))*
+- **A book you open shows straight in DialogueUI's book view,** with no narrator window first.
+  *([rusty-key](https://github.com/rusty-key))*
+- **With Stop When Window Closes on, DialogueUI's window closes straight away and its line stops,**
+  with no narrator window in between. *([rusty-key](https://github.com/rusty-key))*
+- **Move profiles between characters and installations with Export Profile and Import Profile**
+  in Spoken's Profiles settings.
+  *([anon1231823](https://github.com/anon1231823))*
+- **Places can share visited and heard history across characters.** Enable Share Across Characters under Places, Reading History. *([rogeriosmorais](https://github.com/rogeriosmorais))*
+- **Quest narration can skip lines heard on another character.** Enable Read Quest Lines Once per Account under Quests; manual playback stays available. *([rogeriosmorais](https://github.com/rogeriosmorais))*
+- **A progress page left in under half a second is read before its reward page,** whether an
+  auto turn-in addon such as Questie or your own click moved on. *([rusty-key](https://github.com/rusty-key))*
+- **New players' world map lights the area under the pointer only once they turn it on** with
+  Area Highlight in Spoken Places' settings. *([rusty-key](https://github.com/rusty-key))*
+- **The player has a Stop All button,** which stops narration and clears the queue. Skip Line
+  is now Next Line, and greys out with no line waiting. *([anon1231823](https://github.com/anon1231823))*
+- **Readables played from the Compendium show the same icon as their Compendium page.** One with
+  no item, gravestones and tablets included, shows its kind's icon. *([anon1231823](https://github.com/anon1231823))*
+- **Round buttons sink and darken while you hold them,** so Play, Stop, Skip and Report answer
+  your click at once. *([rusty-key](https://github.com/rusty-key))*
+- **Notes and other readables keep their icon on every narrated page,** even after closing the readable or opening another one. *([anon1231823](https://github.com/anon1231823))*
+- **Read After Accepting no longer shows an explanatory tooltip.** *([anon1231823](https://github.com/anon1231823))*
+- **With Read After Accepting on, a quest reads once you accept or hand it in.** It replaces Read
+  When Window Closes. *([anon1231823](https://github.com/anon1231823))*
+- **Spoken plays the new, smaller Places, Readables and Bosses sound packs,** and the ones you
+  already have. *([rusty-key](https://github.com/rusty-key))*
+- **A quest giver's greeting offers Contribute when Spoken has no voice for it,** and Collect
+  Missing Lines keeps it. *([svengabr](https://github.com/svengabr))*
+- **Subtitles no longer block clicks or the mouse wheel.** Move them with the arrow button that
+  appears under them on hover. *([Praxeomatic](https://github.com/Praxeomatic))*
+- **Spoken developers have Spoken's icon and a localized “Spoken Developer” label in their player tooltip.**
+  *([anon1231823](https://github.com/anon1231823))*
+
+## 3.12.1 — 2026-11-22
+
+- **Queue counts pulse without an error when a line is added while Spoken is stopped.** *([anon1231823](https://github.com/anon1231823))*
+- **Collecting lines also notes each speaker's name as your game shows it,** so translators can
+  show quest givers by the names your game uses. *([rusty-key](https://github.com/rusty-key))*
+- **Quest givers in the quest log carry your language's names,** as its translators set them, once
+  your language's voice pack is updated. *([rusty-key](https://github.com/rusty-key))*
+
+## 3.12.0 — 2026-11-22
+
+- **Previous Line replays what just played,** from the player, `/sp previous` or a key you bind.
+  *([anon1231823](https://github.com/anon1231823))*
+- **`/sp mute` and a Mute Spoken Audio key silence Spoken.** Lines still queue and show their
+  subtitles while muted. *([Trusty565](https://github.com/Trusty565))*
+- **Stop When Window Closes stops every quest and gossip line when its window closes, and starts
+  off.** To keep accepted quests reading, turn off Stop Narration When Accepting.
+  *([rusty-key](https://github.com/rusty-key))*
+- **A line that arrives while Spoken is stopped shows that it waits,** in the "+N" after the
+  title. Play buttons show a plus while another line reads; a click queues the line after it.
+  *([rusty-key](https://github.com/rusty-key))*
+- **Read Greetings has a Once per Session choice.** *([anon1231823](https://github.com/anon1231823))*
+- **Spoken works with a controller:** its settings pages, Azeroth's Compendium and its questions.
+  In the Compendium, LB and RB switch tabs. *([nobbs](https://github.com/nobbs))*
+- **Spoken's pages are listed under it in Settings, AddOns,** and the controller can enter each
+  one. *([rusty-key](https://github.com/rusty-key))*
+- **Copy Settings From and Delete Profile ask first.** *([nobbs](https://github.com/nobbs))*
+- **Forget Places Heard is now Forget Visited Places,** and asks first, saying how many places it
+  will forget. *([Ozzadar](https://github.com/Ozzadar))*
+- **Azeroth's Compendium shows quest titles and text in your language on every client,** before a
+  line is voiced. Needs the next release of your language's quest packs. *([rusty-key](https://github.com/rusty-key))*
+- **Notes and books you carry count as found in the Compendium,** even unopened, and show their
+  item's icon. *([anon1231823](https://github.com/anon1231823))*
+- **The Compendium's lists take the professions window's look.** *([Nucabe](https://github.com/Nucabe))*
+- **A boss's model stands whole on a frayed paper edge,** on the map and in the Compendium. A boss
+  you have not met shows its own portrait. *([Nucabe](https://github.com/Nucabe))*
+- **Area Highlight lights OpenMap's map with a gold glow** in the area's shape. *([Loukky](https://github.com/Loukky))*
+- **SpokenContributions.lua no longer grows while Sharing is on.** Lines the Spoken Manager has
+  sent leave it at login. *([rusty-key](https://github.com/rusty-key))*
+- **Collecting lines also notes the zone you met each speaker in,** so the site can sort lines by
+  zone. *([rusty-key](https://github.com/rusty-key))*
+
+## 3.11.0 — 2026-11-21
+
+- **Original Thrall Speech plays only for players who listen in English**, as the recording is
+  English. *([rusty-key](https://github.com/rusty-key))*
+- **The minimap button's right-click menu uses the game's own menu** where the client has one, and
+  also opens from the addon compartment. *([anon1231823](https://github.com/anon1231823))*
+- **Quest pages in Azeroth's Compendium show the progress text**, with its own Play and Report.
+  *([anon1231823](https://github.com/anon1231823))*
+- **Forever's five new dungeons are in the Compendium**, in the Bosses and Places tabs.
+  *([svengabr](https://github.com/svengabr))*
+- **A non-English client finds Forever's newer places**, the new dungeons and renamed places
+  included. *([svengabr](https://github.com/svengabr))*
+- **Text Language offers the language of every voice pack you have installed**, such as Italian,
+  so the captions match the voice. *([rusty-key](https://github.com/rusty-key))*
+- **Italian and Vietnamese voices are now made by their own teams.** Installed packs keep working.
+  *([rusty-key](https://github.com/rusty-key))*
+- **With Stop When Window Closes on, a quest you don't accept or turn in stops when its window
+  closes.** New profiles have the option on. *([anon1231823](https://github.com/anon1231823))*
+- **No more Lua error on the world map with Leatrix Maps.** *([anon1231823](https://github.com/anon1231823))*
 
 ## 3.10.1 — 2026-11-19
 

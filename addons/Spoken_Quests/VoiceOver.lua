@@ -146,6 +146,46 @@ for event, quest in pairs(QUEST_EVENTS) do
     EVENT_OF_SOUND[quest.sound] = event
 end
 
+-- The account hears a quest's offer, progress and reward separately. File names vary with
+-- language, NPC and wording, so the stable quest ID and moment, not the audio file, identify it.
+local function QuestMoment(event)
+    local quest = QUEST_EVENTS[EVENT_OF_SOUND[event]]
+    return quest and quest.source
+end
+
+local function HeardQuestKey(event, questID)
+    local moment = QuestMoment(event)
+    return moment and type(questID) == "number" and questID > 0 and
+        (tostring(questID) .. ":" .. moment) or nil
+end
+
+function Addon:SkipsHeardQuestLines()
+    return self.db and self.db.global.SkipHeardQuestLines == true
+end
+
+function Addon:SetSkipsHeardQuestLines(on)
+    self.db.global.SkipHeardQuestLines = on and true or false
+    if DialogPlayButton and DialogPlayButton.Refresh then DialogPlayButton:Refresh() end
+end
+
+function Addon:SkipsQuestLine(event, questID)
+    return self:SkipsHeardQuestLines() and self:HasHeardQuestLine(event, questID)
+end
+
+function Addon:HasHeardQuestLine(event, questID)
+    local key = HeardQuestKey(event, questID)
+    local history = self.db and self.db.global.heardQuestLines
+    return key ~= nil and type(history) == "table" and history[key] == true
+end
+
+function Addon:MarkQuestLineHeard(event, questID)
+    local key = HeardQuestKey(event, questID)
+    if not key or not self.db then return end
+    local global = self.db.global
+    if type(global.heardQuestLines) ~= "table" then global.heardQuestLines = {} end
+    global.heardQuestLines[key] = true
+end
+
 local function PruneQuestSnapshots()
     local now = GetTime()
     for i = #questSnapshots, 1, -1 do
@@ -227,6 +267,63 @@ local function MarkQuestSnapshotRead(event, questID)
     end
 end
 
+-- With Read After Accepting on, an automatic read waits for QUEST_ACCEPTED or QUEST_TURNED_IN, the
+-- newest page of each quest and event kept. A held read outlives its window by SNAPSHOT_LIFETIME,
+-- because the server's answer arrives after the window has closed.
+local heldReads = {}
+
+local function PruneHeldReads()
+    local now = GetTime()
+    for i = #heldReads, 1, -1 do
+        local closedAt = heldReads[i].closedAt
+        if closedAt and now - closedAt > SNAPSHOT_LIFETIME then
+            table.remove(heldReads, i)
+        end
+    end
+end
+
+local function HoldRead(soundData)
+    PruneHeldReads()
+    local event = EVENT_OF_SOUND[soundData.event]
+    for i = #heldReads, 1, -1 do
+        local held = heldReads[i]
+        if held.event == event and held.soundData.questID == soundData.questID then
+            table.remove(heldReads, i)
+        end
+    end
+    table.insert(heldReads, { event = event, soundData = soundData })
+end
+
+--- The quest `questID` was accepted or handed in: its held read of one of `events` starts, and its
+--- snapshots are spent so the replay after this does not read them again. Without `questID` (Forever
+--- hides it in instances and combat) the newest such read is the one just committed to.
+local function ReleaseHeldReads(events, questID)
+    PruneHeldReads()
+    for i = #heldReads, 1, -1 do
+        local held = heldReads[i]
+        local heldID = held.soundData.questID
+        if events[held.event] and (not questID or heldID == questID) then
+            table.remove(heldReads, i)
+            for _, snapshot in ipairs(questSnapshots) do
+                if snapshot.event == held.event and snapshot.questID == heldID then
+                    snapshot.dispatched = true
+                end
+            end
+            -- Its window has closed, so no later close may stop it as that window's line.
+            held.soundData.addedCallback = nil
+            Player:Enqueue(held.soundData)
+            return
+        end
+    end
+end
+
+local function CloseHeldReads()
+    local closedAt = GetTime()
+    for _, held in ipairs(heldReads) do
+        held.closedAt = held.closedAt or closedAt
+    end
+end
+
 --- An offer recorded after a progress or reward page of its quest: it carries the globals of the
 --- quest just handed in, not an offer of its own.
 local function IsStaleOffer(i)
@@ -284,11 +381,21 @@ local function GetVisibleQuestEvent()
     return lastQuestEvent
 end
 
-local function IsQuestWindowVisible()
-    return IsFrameVisible(QuestFrameRewardPanel)
-        or IsFrameVisible(QuestFrameProgressPanel)
-        or IsFrameVisible(QuestFrameDetailPanel)
-        or IsFrameVisible(QuestFrameGreetingPanel)
+--- Whether `questID`'s own dialog is still open in one of the given panels. QUEST_FINISHED also
+--- fires as one panel gives way to the next, so a window that is still up after the grace period
+--- only keeps a line if it shows the same quest; another quest's window means the player left.
+local function IsQuestDialogOpen(questID, ...)
+    local open = false
+    for i = 1, select("#", ...) do
+        if IsFrameVisible(select(i, ...)) then
+            open = true
+            break
+        end
+    end
+    if not open then return false end
+    local shownID, ownID = tonumber(NotSecret(GetQuestID())), tonumber(questID)
+    -- Classic can report 0 for a moment while the panel is already filled in.
+    return not shownID or shownID == 0 or not ownID or ownID == 0 or shownID == ownID
 end
 
 -- The Forever client's gamepad UI takes over every popup as it opens, inside the code that
@@ -425,6 +532,13 @@ function Addon:WhyHeld(event)
         return L.OPT_MUTED_TIP
     elseif event == "GOSSIP_SHOW" and self:IsGreetingKindSilent() then
         return L.OPT_SILENT_KIND_LISTEN_TIP
+    elseif event and QUEST_EVENTS[event] and self:SkipsHeardQuestLines() then
+        local quest = QUEST_EVENTS[event]
+        local questID = ResolveQuestID(quest.source, CurrentQuestID(), QuestTitle(),
+            Utils:GetNPCName() or "", quest.text(), true)
+        if self:HasHeardQuestLine(quest.sound, questID) then
+            return L.OPT_HEARD_QUEST_LINE
+        end
     end
 end
 
@@ -532,7 +646,8 @@ local defaults = {
             -- The sound channel and the muting of the client's own NPC dialogue used to
             -- live here. They describe how anything is played rather than what this addon
             -- reads, so they are Spoken's settings now.
-            StopAudioOnDisengage = true,
+            StopAudioOnDisengage = false,
+            StopOnAccept = true,
             -- On, the NPC's own greeting is heard and what Spoken reads waits for it
             -- (GreetingFirst.lua); off, Silence NPC Voices cuts it where a pack has one.
             GreetingFirst = false,
@@ -547,8 +662,9 @@ local defaults = {
                 FlightMaster = false, Innkeeper = false, Banker = false, Trainer = false,
                 Vendor = false, BattleMaster = false, GuildMaster = false, SpiritHealer = false,
             },
-            -- On, an automatic read starts when the window closes instead of when it opens.
-            ReadAfterClose = false,
+            -- On, an automatic quest read waits until the quest is accepted or handed in, and a
+            -- window closed without either reads nothing.
+            ReadAfterAccept = false,
             -- What NPCs say in chat after this player accepts or turns in a quest
             -- (Followup.lua). Autoplay off silences these too: they read themselves.
             FollowupLines = true,
@@ -615,6 +731,11 @@ local function GiveVoiceBack(event)
 end
 local currentQuestSoundData
 local currentGossipSoundData
+-- Gossip and greeting lines whose window closed, until the grace period decides if they stop.
+local closingGossipLines = setmetatable({}, { __mode = "k" })
+-- Once per Session reads this instead of hasSeenGossipForNPC, which still records every
+-- greeting. In memory only, so every NPC greets again after a reload or relog.
+local sessionGreetingsHeard = {}
 
 local function IsQuestTurnInSoundData(soundData)
     return soundData and (soundData.event == Enums.SoundEvent.QuestProgress
@@ -635,6 +756,17 @@ function Addon:OnInitialize()
         if global.Compendium then global.Compendium.FoundOnly = nil end
     end
     self:FoldGreetingsHeardByGUID()
+    -- Read After Accepting replaced Read When Window Closes: dropping the old key alone would put its
+    -- players back to reading on open.
+    for _, profile in pairs(self.db.sv and self.db.sv.profiles or {}) do
+        local audio = profile.Audio
+        if audio then
+            if audio.ReadAfterClose then
+                audio.ReadAfterAccept = true
+            end
+            audio.ReadAfterClose = nil
+        end
+    end
     self.db.RegisterCallback(self, "OnProfileChanged", "RefreshConfig")
     self.db.RegisterCallback(self, "OnProfileReset", "RefreshConfig")
 
@@ -802,9 +934,11 @@ function Addon:OnInitialize()
     --- unread, the last is the one the player was left with. The others are passed over, and
     --- stay for their own accept or turn-in. An offer recorded after its quest's own pages
     --- carries the globals of the quest just handed in, so it is not read.
-    local function ReplaySnapshot(snapshot, source)
+    --- `inOpenWindow`: the page's window is still open, so its close still stops the line.
+    local function ReplaySnapshot(snapshot, source, inOpenWindow)
         local state = self.autoQuestState
         snapshot.dispatched = true
+        snapshot.inOpenWindow = inOpenWindow
         local key = PageKey(snapshot.event, snapshot.questID, snapshot.title)
         if HandledRecently(state, key) then
             return
@@ -817,8 +951,9 @@ function Addon:OnInitialize()
 
     -- Index of the newest unread page of each event, refilled on every close-time replay.
     local newest = {}
+    local PROGRESS_ONLY = { QUEST_PROGRESS = true }
 
-    local function ReplayQuestSnapshots(source, questID, events)
+    local function ReplayQuestSnapshots(source, questID, events, inOpenWindow)
         PruneQuestSnapshots()
         -- The watcher calls this ten times a second whenever no quest is open.
         if #questSnapshots == 0 then
@@ -827,7 +962,7 @@ function Addon:OnInitialize()
         if questID then
             for _, snapshot in ipairs(questSnapshots) do
                 if not snapshot.dispatched and events[snapshot.event] and snapshot.questID == questID then
-                    ReplaySnapshot(snapshot, source)
+                    ReplaySnapshot(snapshot, source, inOpenWindow)
                 end
             end
             return
@@ -866,6 +1001,7 @@ function Addon:OnInitialize()
             -- Nothing to poll for: InvokeQuestHandler would refuse every read. The snapshots are
             -- dropped too, so turning autoplay back on does not replay a dialog long closed.
             wipe(questSnapshots)
+            wipe(heldReads)
             ResetCandidate(state)
             -- Said once for each quest opened meanwhile, which is the question a player asks.
             local open = CurrentQuestID()
@@ -879,7 +1015,10 @@ function Addon:OnInitialize()
         if questID == 0 then
             -- The dialog is gone. Pages it closed on with nothing dispatched for them are the
             -- whole record of the interaction, so read them before the candidate state is cleared.
-            ReplayQuestSnapshots("the dialog closed before it could stabilize")
+            -- A window closed is not a quest accepted or handed in: its pages wait for that event.
+            if not self.db.profile.Audio.ReadAfterAccept then
+                ReplayQuestSnapshots("the dialog closed before it could stabilize")
+            end
             ResetCandidate(state)
             return
         end
@@ -936,6 +1075,12 @@ function Addon:OnInitialize()
             Debug:Record("auto-watcher-dispatch", format("Automatically reading %s quest %s", event,
                 tostring(questID)))
             local visibleEvent = GetVisibleQuestEvent()
+            -- An auto turn-in shows the progress page for less than the 0.4 s above: read it
+            -- before the reward page marks it passed over. Read After Accepting never reads it.
+            if visibleEvent == "QUEST_COMPLETE" and not self.db.profile.Audio.ReadAfterAccept then
+                ReplayQuestSnapshots("the reward page replaced it before it could stabilize", questID,
+                    PROGRESS_ONLY, true)
+            end
             if visibleEvent then
                 self:InvokeQuestHandler(visibleEvent, "automatic GetQuestID timer", false)
             else
@@ -945,7 +1090,7 @@ function Addon:OnInitialize()
             local stage = Debug.runtime and Debug.runtime.stage
             if stage == "queued" or stage == "queue-paused" or stage == "playing" or
                stage == "sound-disabled" or stage == "file-playback-failed" or stage == "playback-failed" or
-               stage == "data-lookup-failed" then
+               stage == "data-lookup-failed" or stage == "quest-heard" then
                 FinishPage(state, key, visibleEvent, questID)
             end
         end
@@ -997,6 +1142,7 @@ function Addon:OnInitialize()
         QUEST_ACCEPTED = { QUEST_DETAIL = true },
         QUEST_TURNED_IN = { QUEST_PROGRESS = true, QUEST_COMPLETE = true },
     }
+    local REWARD_ONLY = { QUEST_COMPLETE = true }
     self.questEventRecorderFrame = CreateFrame("Frame")
     for _, event in ipairs({ "QUEST_DETAIL", "QUEST_PROGRESS", "QUEST_COMPLETE", "QUEST_FINISHED",
         "QUEST_ACCEPTED", "QUEST_TURNED_IN" }) do
@@ -1005,6 +1151,7 @@ function Addon:OnInitialize()
     self.questEventRecorderFrame:SetScript("OnEvent", function(_, event, questIDArg, ...)
         if event == "QUEST_FINISHED" then
             lastQuestEvent = nil
+            CloseHeldReads()
             local state = self.autoQuestState
             if state then
                 state.lastHandledKey = nil
@@ -1027,13 +1174,20 @@ function Addon:OnInitialize()
             elseif event == "QUEST_TURNED_IN" then
                 self:MarkQuestTurnedIn(questID)
             end
-            if type(questID) ~= "number" or questID == 0 then
-                return
-            end
             if self.dataModulesPending then
                 return
             end
-            local succeeded, replayError = pcall(ReplayQuestSnapshots, event, questID, REPLAYED_ON[event])
+            local events = REPLAYED_ON[event]
+            -- "Have you got the items?" is never what a player who handed the quest in wants to hear.
+            if event == "QUEST_TURNED_IN" and self.db.profile.Audio.ReadAfterAccept then
+                events = REWARD_ONLY
+            end
+            local usableID = type(questID) == "number" and questID ~= 0 and questID or nil
+            ReleaseHeldReads(events, usableID)
+            if not usableID then
+                return
+            end
+            local succeeded, replayError = pcall(ReplayQuestSnapshots, event, questID, events)
             if not succeeded then
                 Debug:Record("auto-watcher-error", tostring(replayError))
             end
@@ -1269,6 +1423,12 @@ local function GossipSoundDataAdded(soundData)
     currentGossipSoundData = soundData
 end
 
+--- Whether `soundData` is the open quest or gossip page's line, not one played from the quest log
+--- or the Compendium.
+function Addon:IsPageLine(soundData)
+    return soundData ~= nil and (soundData == currentQuestSoundData or soundData == currentGossipSoundData)
+end
+
 local function QuestSoundDataAdded(soundData)
     -- Save current quest sound data for dialog/frame sync option
     currentQuestSoundData = soundData
@@ -1293,8 +1453,8 @@ end
 --- QUEST_FINISHED has no accepted/turned-in flag. QUEST_ACCEPTED and QUEST_TURNED_IN are the
 --- signals that prove completion, but the normal click path reports QUEST_FINISHED first, while
 --- other clients report the completion signal first. Keep the offer alive briefly so the direct
---- signal can cancel its close stop; a declined offer is removed only when Stop When Window Closes
---- is on.
+--- signal can cancel its close stop; a declined offer is removed only when the stop waits for
+--- acceptance.
 function Addon:MarkQuestOfferAccepted(questID)
     local offer = self.openQuestOffer
     local acceptedID, offerID = tonumber(questID), tonumber(offer and offer.questID)
@@ -1304,6 +1464,8 @@ function Addon:MarkQuestOfferAccepted(questID)
         self:CancelTimer(offer.closeTimer)
         offer.closeTimer = nil
     end
+    -- The line plays on now, so the narrator may show it.
+    Player:RefreshConfig()
 end
 
 --- QUEST_FINISHED can arrive before QUEST_TURNED_IN, just as it can before QUEST_ACCEPTED. There
@@ -1317,10 +1479,40 @@ function Addon:MarkQuestTurnedIn(questID)
     end
     if not turnIn then return end
     turnIn.turnedIn = true
+    -- Stop only after a real hand-in. QUEST_FINISHED also closes the progress panel while the
+    -- player advances to the reward panel, so stopping there would cut off the progress text.
+    if self.db.profile.Audio.StopAudioOnDisengage and self.db.profile.Audio.StopOnAccept then
+        for _, soundData in ipairs(turnIn.soundData) do
+            Player:Remove(soundData)
+        end
+    end
     if turnIn.closeTimer then
         self:CancelTimer(turnIn.closeTimer)
         turnIn.closeTimer = nil
     end
+    Player:RefreshConfig()
+end
+
+--- Whether closing the window stops `soundData`, at once or after the accept grace, as
+--- QUEST_FINISHED and GOSSIP_CLOSED do. DialogueUI tells the game only after hiding its window, and
+--- the narrator must not show the line in between.
+function Addon:EndsWithWindow(soundData)
+    local audio = self.db.profile.Audio
+    if not audio.StopAudioOnDisengage then
+        return false
+    end
+    local offer = self.openQuestOffer
+    if offer and offer.soundData == soundData then
+        return audio.StopOnAccept or not offer.accepted
+    end
+    for _, record in ipairs(QuestTurnInRecords()) do
+        for _, line in ipairs(record.soundData) do
+            if line == soundData then
+                return audio.StopOnAccept or not record.turnedIn
+            end
+        end
+    end
+    return self:IsPageLine(soundData) or soundData ~= nil and closingGossipLines[soundData] == true
 end
 
 function ResolveQuestID(source, questID, questTitle, targetName, questText, quiet)
@@ -1348,14 +1540,18 @@ function ResolveQuestID(source, questID, questTitle, targetName, questText, quie
         questTitle or ""))
 end
 
--- With Read When Window Closes on, an automatic read waits for the window to close
--- (QUEST_FINISHED). The window shows one quest page at a time, so the last one read is the one kept.
-local pendingRead
-
 local function QueueRead(soundData, manual)
+    if not manual and Addon:SkipsQuestLine(soundData.event, soundData.questID) then
+        Debug:Record("quest-heard", format("Not reading quest %d again: its %s was heard on this account",
+            soundData.questID, QuestMoment(soundData.event)))
+        if Spoken and Spoken.EndMuteGameDialogueAhead then Spoken:EndMuteGameDialogueAhead() end
+        return
+    end
     -- A read from the snapshot of a window that has already closed has nothing left to wait for.
-    if not manual and Addon.db.profile.Audio.ReadAfterClose and not questSnapshotInUse then
-        pendingRead = soundData
+    -- A quest-log page has no NPC window behind it and is never accepted, so it is not held.
+    if not manual and Addon.db.profile.Audio.ReadAfterAccept and not questSnapshotInUse
+        and lastQuestEvent then
+        HoldRead(soundData)
         -- Held counts as handled for the watcher, or it would read the quest again once the window closes.
         MarkQuestSnapshotRead(EVENT_OF_SOUND[soundData.event], soundData.questID)
         local state = Addon.autoQuestState
@@ -1365,7 +1561,7 @@ local function QueueRead(soundData, manual)
         end
         return
     end
-    if questSnapshotInUse then
+    if questSnapshotInUse and not questSnapshotInUse.inOpenWindow then
         -- Its window closed before it started, so no later close is its own.
         soundData.addedCallback = nil
     end
@@ -1490,18 +1686,31 @@ local function HeardTexts(seen, key)
     return seen[key]
 end
 
+local function HeardStore(self)
+    if self.db.profile.Audio.GossipFrequency == Enums.GossipFrequency.OncePerSession then
+        return sessionGreetingsHeard
+    end
+    return self.db.char.hasSeenGossipForNPC
+end
+
 --- A key that holds anything but a table names no text, so it counts as unheard.
 function Addon:HasHeardGreeting(guid, text)
     if not text then
         return false
     end
-    local heard = self.db.char.hasSeenGossipForNPC[SpeakerKey(guid)]
+    local heard = HeardStore(self)[SpeakerKey(guid)]
     return type(heard) == "table" and heard[TextKey(text)] == true
 end
 
 --- For when the text is not known yet.
 function Addon:HasHeardAnyGreeting(guid)
-    return type(self.db.char.hasSeenGossipForNPC[SpeakerKey(guid)]) == "table"
+    return type(HeardStore(self)[SpeakerKey(guid)]) == "table"
+end
+
+--- Clears this session's greetings too.
+function Addon:ForgetGreetingsHeard()
+    self.db.char.hasSeenGossipForNPC = {}
+    sessionGreetingsHeard = {}
 end
 
 --- Keeps greetings heard under GUIDs from playing again. A GUID marked `true` holds no text and
@@ -1529,7 +1738,9 @@ function Addon:FoldGreetingsHeardByGUID()
 end
 
 function Addon:MarkGreetingHeard(guid, text)
-    HeardTexts(self.db.char.hasSeenGossipForNPC, SpeakerKey(guid))[TextKey(text)] = true
+    local key, textKey = SpeakerKey(guid), TextKey(text)
+    HeardTexts(self.db.char.hasSeenGossipForNPC, key)[textKey] = true
+    HeardTexts(sessionGreetingsHeard, key)[textKey] = true
 end
 
 --- The kinds of NPC a player can keep from greeting, in the order the Gossip page lists them. An
@@ -1682,10 +1893,11 @@ function Addon:ShouldPlayGossip(guid, text, manual, followsOption, onGossipPage)
         return
     end
 
+    local frequency = self.db.profile.Audio.GossipFrequency
     local heard = self:HasHeardGreeting(guid, text)
 
     -- Asked again for the same NPC while its window stays open; the log says it once.
-    if self.db.profile.Audio.GossipFrequency == Enums.GossipFrequency.OncePerQuestNPC then
+    if frequency == Enums.GossipFrequency.OncePerQuestNPC then
         local numActiveQuests = GetNumGossipActiveQuests()
         local numAvailableQuests = GetNumGossipAvailableQuests()
         local npcHasQuests = (numActiveQuests > 0 or numAvailableQuests > 0)
@@ -1693,9 +1905,14 @@ function Addon:ShouldPlayGossip(guid, text, manual, followsOption, onGossipPage)
             Debug:Note("gossip", npcKey .. ":quest-npc", "greeting of %s not read: an NPC with quests, this greeting heard before (NPC Greetings: once for quest givers)", npcKey)
             return
         end
-    elseif self.db.profile.Audio.GossipFrequency == Enums.GossipFrequency.OncePerNPC then
+    elseif frequency == Enums.GossipFrequency.OncePerNPC then
         if heard then
             Debug:Note("gossip", npcKey .. ":once", "greeting of %s not read: this greeting heard before (NPC Greetings: once per greeting)", npcKey)
+            return
+        end
+    elseif frequency == Enums.GossipFrequency.OncePerSession then
+        if heard then
+            Debug:Note("gossip", npcKey .. ":session", "greeting of %s not read: this greeting heard earlier this session (NPC Greetings: once per session)", npcKey)
             return
         end
     end
@@ -1721,8 +1938,8 @@ local function TakeGreetingMute(self, event)
     if not (SPEECH_EVENTS[event] or quest) then
         return
     end
-    -- A quest read that waits for the window to close leaves the NPC's greeting alone.
-    if quest and self.db.profile.Audio.ReadAfterClose then
+    -- A quest read that waits for the accept leaves the NPC's greeting alone.
+    if quest and self.db.profile.Audio.ReadAfterAccept then
         return
     end
     -- Game Greeting First: nothing is cut, and the line waits for the greeting instead.
@@ -1733,6 +1950,10 @@ local function TakeGreetingMute(self, event)
     -- Silenced only where a pack reads the line; any other NPC keeps its greeting. A quest whose
     -- ID is not known yet is muted too: its greeting starts now, and with no line the mute lifts.
     local questID = quest and CurrentQuestID()
+    -- A line heard on the account is not read, so muting would leave the page silent.
+    if quest and self:SkipsQuestLine(quest.sound, questID) then
+        return
+    end
     if (quest and (not questID or questID == 0)) or self:ExpectedLine(event) then
         local muted = Spoken:MuteGameDialogueAhead(self:PartOfPage(event) == "gossip" and Player.gossipSource or Player.source)
         greetingMutedFor = muted and SPEECH_EVENTS[event] and event or nil
@@ -1835,7 +2056,7 @@ function Addon:ExpectedLine(event, textIsCurrent)
         end
         return speech.text() or ""
     elseif quest then
-        if self.db.profile.Audio.ReadAfterClose then
+        if self.db.profile.Audio.ReadAfterAccept then
             return nil
         end
         -- The quest ID can still be the previous quest's this early; the worst that costs is
@@ -1961,13 +2182,29 @@ function Addon:GOSSIP_SHOW(event, manual)
     Player:Enqueue(soundData, manual)
 end
 
+--- Stops a gossip or greeting line whose window closed, unless the player is still with its NPC.
+--- An option that opens the NPC's trainer, vendor or quest closes the gossip or greeting window
+--- too; the "npc" unit lasts while any of that NPC's windows is open, so it tells the two apart.
+function Addon:StopGossipOnceNPCLeft(soundData)
+    closingGossipLines[soundData] = true
+    self:ScheduleTimer(function()
+        closingGossipLines[soundData] = nil
+        if not soundData.unitGUID or Utils:GetNPCGUID() ~= soundData.unitGUID then
+            Player:Remove(soundData)
+        end
+        Player:RefreshConfig()
+    end, QUEST_ACCEPT_GRACE)
+end
+
 function Addon:QUEST_FINISHED()
+    local audio = Addon.db.profile.Audio
+    local waitForAccept = audio.StopAudioOnDisengage and not audio.StopOnAccept
     local offer = self.openQuestOffer
     if offer and not offer.accepted and not offer.closeTimer then
-        offer.stopOnClose = Addon.db.profile.Audio.StopAudioOnDisengage
+        offer.stopOnClose = waitForAccept
         offer.closeTimer = self:ScheduleTimer(function()
             offer.closeTimer = nil
-            if IsQuestWindowVisible() then
+            if IsQuestDialogOpen(offer.questID, QuestFrameDetailPanel) then
                 return
             end
             if not offer.accepted and offer.stopOnClose and offer.soundData then
@@ -1976,6 +2213,7 @@ function Addon:QUEST_FINISHED()
             if self.openQuestOffer == offer then
                 self.openQuestOffer = nil
             end
+            Player:RefreshConfig()
         end, QUEST_ACCEPT_GRACE)
     end
     local turnIn = self.openQuestTurnIn
@@ -1998,10 +2236,12 @@ function Addon:QUEST_FINISHED()
     -- queued line without cleanup when the dialog closes.
     for _, retainedTurnIn in ipairs(QuestTurnInRecords()) do
         if not retainedTurnIn.turnedIn and not retainedTurnIn.closeTimer then
-            retainedTurnIn.stopOnClose = Addon.db.profile.Audio.StopAudioOnDisengage
+            -- A turn-in's QUEST_FINISHED can be the progress panel changing to the reward panel.
+            -- Let the timer distinguish that transition from an actual exit or cancel.
+            retainedTurnIn.stopOnClose = audio.StopAudioOnDisengage
             retainedTurnIn.closeTimer = self:ScheduleTimer(function()
                 retainedTurnIn.closeTimer = nil
-                if IsQuestWindowVisible() then
+                if IsQuestDialogOpen(retainedTurnIn.questID, QuestFrameProgressPanel, QuestFrameRewardPanel) then
                     return
                 end
                 if not retainedTurnIn.turnedIn and retainedTurnIn.stopOnClose then
@@ -2018,32 +2258,43 @@ function Addon:QUEST_FINISHED()
                         break
                     end
                 end
+                Player:RefreshConfig()
             end, QUEST_ACCEPT_GRACE)
         end
     end
-    if Addon.db.profile.Audio.StopAudioOnDisengage then
-        local deferOfferStop = offer
-            and currentQuestSoundData and currentQuestSoundData.event == Enums.SoundEvent.QuestAccept
-        local deferTurnInStop = turnIn and IsQuestTurnInSoundData(currentQuestSoundData)
-        if currentQuestSoundData and not deferOfferStop and not deferTurnInStop then
+    if audio.StopAudioOnDisengage then
+        -- Turn-in pages are removed by the close timer, or by MarkQuestTurnedIn when the player
+        -- completes the quest. Removing one here would mistake progress-to-reward for a close.
+        local defer = offer and currentQuestSoundData and currentQuestSoundData.event == Enums.SoundEvent.QuestAccept
+            or turnIn and IsQuestTurnInSoundData(currentQuestSoundData)
+        if currentQuestSoundData and not defer then
             Player:Remove(currentQuestSoundData)
+        end
+        if not waitForAccept then
+            -- Accepting stops an offer as surely as closing does, so it need not wait to learn which.
+            if offer and offer.soundData then
+                Player:Remove(offer.soundData)
+            end
+        end
+        -- A quest giver's greeting is read in the quest frame, so it ends with the frame.
+        if currentGossipSoundData and currentGossipSoundData.event == Enums.SoundEvent.QuestGreeting then
+            self:StopGossipOnceNPCLeft(currentGossipSoundData)
         end
     end
     currentQuestSoundData = nil
     currentGossipSoundData = nil
     EndGreetingTextWait()
-    local pending = pendingRead
-    pendingRead = nil
-    if pending then
-        -- Its window has closed, so it is no window's line: the next close leaves it playing.
-        pending.addedCallback = nil
-        Player:Enqueue(pending)
-    end
+    -- A line the close left playing no longer ends with the window: the narrator may show it.
+    Player:RefreshConfig()
 end
 
 function Addon:GOSSIP_CLOSED()
+    if Addon.db.profile.Audio.StopAudioOnDisengage and currentGossipSoundData then
+        self:StopGossipOnceNPCLeft(currentGossipSoundData)
+    end
     currentGossipSoundData = nil
     EndGreetingTextWait()
+    Player:RefreshConfig()
 
     selectedGossipOption = nil
     gossipOptionPicked = nil

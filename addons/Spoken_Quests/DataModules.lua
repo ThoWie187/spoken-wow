@@ -71,6 +71,9 @@ local LOAD_ALL_MODULES = true
 ---@field SoundLengthLookupByFileName table<string, number> Maps sound filenames to their duration in seconds
 ---@field WordTimesByFileName? table<string, string> Maps sound filenames to when each word of their line starts, packed as clip.present.timings takes them
 ---@field TextByFileName? table<string, string> Maps sound filenames to the words their takes were voiced from
+---@field LineTextByFileName? table<string, string> Maps the filenames of lines with no take to their words
+---@field TitleByQuestID? table<number, string> Maps Quest ID to its title in the pack's language
+---@field SoundPiecesByFileName? table<string, string> Maps sound filenames kept as sentence pieces to each piece's seconds, packed as clip.pieces takes them
 ---@field QuestFileLookupByNPCID? table<string, table<number, string>> Maps a quest line's filename and its giver's Creature ID to the line in that giver's own voice, where it differs
 ---@field QuestFileLookupByObjectID? table<string, table<number, string>> Maps a quest line's filename and its giver's GameObject ID to the line in that giver's own voice, where it differs
 ---@field GossipFileLookupByNPCSex? table<number, table<number, table<string, string>>> Maps a split Creature ID, the sex it is drawn as (UnitSex) and a gossip line's hash to the file that sex hears
@@ -882,10 +885,18 @@ function DataModules:GetObjectName(type, id)
         return
     end
 
-    -- The packs' names are the English corpus's. Locale/Names holds the client's own, so a
-    -- quest-log line names its giver as the dialog did. It holds quest givers only - the ids
-    -- the packs' questlog tables can return - and a giver missing there is one whose name the
-    -- language does not translate.
+    -- The packs' plain names are the English corpus's. A language's pack carries that
+    -- language's own (ClientLocaleLookups, loaded only on a client in it), so a speaker who is
+    -- not on screen is named as the client would; it is asked first, from whichever pack holds it.
+    for _, module in self:GetModules() do
+        local data = module.ClientLocaleLookups and module.ClientLocaleLookups[table]
+        local name = data and data[id]
+        if name then
+            return name
+        end
+    end
+
+    -- Locale/Names, for a pack built before it carried names.
     local localized = GiverNames and GiverNames[kind] and GiverNames[kind][id]
     if localized then
         return localized
@@ -1053,6 +1064,38 @@ function DataModules:IsSplit(id)
     return (FirstIn("GossipFileLookupByNPCBody", id) or FirstIn("GossipFileLookupByNPCSex", id)) ~= nil
 end
 
+local SEX_NAMES = { [2] = "male", [3] = "female" }
+
+--- Who speaks a line, for Spoken:GetSpeaker: the creature, the sex it is drawn as, and its body,
+--- from its model where it was read or, for a creature the packs voice as one body only, that
+--- body. It reads no model: the probe reads one NPC at a time, and the voice files need its reads.
+---@param soundData SoundData
+---@return table|nil
+function DataModules:Speaker(soundData)
+    local id, sex, body = CreatureBody(soundData)
+    if not id then return nil end
+    if not body then
+        local bodies = FirstIn("NPCBodiesByNPCID", id)
+        local only = bodies and next(bodies)
+        -- The one body it is voiced as, unless it is drawn as another sex: a creature can be drawn
+        -- as a body its voice is not (IsOtherBody).
+        if only and next(bodies, only) == nil and (not sex or only:match("%-(%a+)$") == SEX_NAMES[sex]) then
+            body = only
+        end
+    end
+    -- Bodies are named "race-sex" ("nightelf-female") by the pack builder.
+    return { creatureID = id, guid = soundData.unitGUID, sex = SEX_NAMES[sex], body = body,
+        race = body and body:match("^(%a+)%-") or nil }
+end
+
+-- A speaker's model in with a body: Spoken tells whoever asked about its lines still queued.
+table.insert(NPCModel.onLoaded, function(guid)
+    if not Utils:GetBodyForGUID(guid) then return end
+    for _, clip in ipairs(Player:Queued()) do
+        if clip.unitGUID == guid then SpokenEnv.Callbacks:Fire("SPEAKER_CHANGED", clip) end
+    end
+end)
+
 --- Whether any installed pack lists a creature's bodies, so that its model is worth reading.
 ---@param id number
 ---@return boolean
@@ -1172,6 +1215,7 @@ function DataModules:ResolveSoundFile(soundData, instead)
                         -- soundData.text stays the window's: matching reads it.
                         soundData.packText = inTextLanguage
                             and module.TextByFileName and module.TextByFileName[fileName] or nil
+                        soundData.pieces = module.SoundPiecesByFileName and module.SoundPiecesByFileName[fileName] or nil
                         soundData.module = module
                         soundData.language = language
                         EasterEggs:Apply(soundData)
@@ -1216,41 +1260,63 @@ function DataModules:LineIds(fileName)
     return { id }
 end
 
---- A line's words from a voice pack in `language` that did not play it: a Polish pack's under an
---- English voice. By the file that played and the line's own, each for the player's sex first.
-local function VoicedWords(self, soundData, language)
-    local names = {}
-    for _, name in pairs({ soundData.fileName, soundData.lineFile }) do
-        table.insert(names, self:AddPlayerGenderToFilename(name))
-        table.insert(names, name)
-    end
+local function PackEntry(self, language, field, keys)
     for _, module in self:GetModules() do
-        local texts = module.METADATA.Language == language and module.TextByFileName
-        if texts then
-            for _, name in ipairs(names) do
-                if texts[name] then return texts[name] end
+        local entries = module.METADATA.Language == language and module[field]
+        if entries then
+            for _, key in ipairs(keys) do
+                if entries[key] then return entries[key] end
             end
         end
     end
     return nil
 end
 
+--- A line's words from a voice pack in `language` that did not play it: a Polish pack's under an
+--- English voice. By the file that played and the line's own, each for the player's sex first.
+local function PackWords(self, soundData, language, field)
+    local names = {}
+    for _, name in pairs({ soundData.fileName, soundData.lineFile }) do
+        table.insert(names, self:AddPlayerGenderToFilename(name))
+        table.insert(names, name)
+    end
+    return PackEntry(self, language, field, names)
+end
+
 --- A line's words in the Text Language the player chose where the recording playing is in another:
---- a voice pack's in it, which are what its voice says, else a text pack's (Spoken's Texts.lua). Its
---- tokens filled in for the player, and the language. Nil on Auto, and where neither has the line.
+--- a voice pack's in it, which are what its voice says, else a text pack's (Spoken's Texts.lua), else
+--- the words a voice pack carries of a line it has no take of. Its tokens filled in for the player,
+--- and the language. Nil on Auto, and where none has the line.
+--- Given a `language`, its words whether the player chose it or not.
 ---@param soundData SoundData
+---@param language string|nil
 ---@return string|nil text
 ---@return string|nil language
-function DataModules:TextPackText(soundData)
-    local language, chosen = Language:GetTextLanguage()
-    if not (chosen and Spoken and Spoken.TextIn) then return nil end
-    local voiced = VoicedWords(self, soundData, language)
-    if voiced then return Utils:FillPlayerTokens(voiced), language end
-    for _, id in ipairs(self:LineIds(soundData.lineFile or soundData.fileName)) do
-        local text = Spoken:TextIn(language, "quests", "lines", id)
-        if text then return Utils:FillPlayerTokens(text), language end
+function DataModules:TextPackText(soundData, language)
+    if not language then
+        local chosen
+        language, chosen = Language:GetTextLanguage()
+        if not chosen then return nil end
     end
+    local voiced = PackWords(self, soundData, language, "TextByFileName")
+    if voiced then return Utils:FillPlayerTokens(voiced), language end
+    if Spoken and Spoken.TextIn then
+        for _, id in ipairs(self:LineIds(soundData.lineFile or soundData.fileName)) do
+            local text = Spoken:TextIn(language, "quests", "lines", id)
+            if text then return Utils:FillPlayerTokens(text), language end
+        end
+    end
+    local written = PackWords(self, soundData, language, "LineTextByFileName")
+    if written then return Utils:FillPlayerTokens(written), language end
     return nil
+end
+
+--- Nil unless `language` is the one being read: only then does a pack build its table.
+---@param questID number
+---@param language string
+---@return string|nil title
+function DataModules:PackTitle(questID, language)
+    return PackEntry(self, language, "TitleByQuestID", { questID })
 end
 
 function DataModules:AddPlayerGenderToFilename(fileName)

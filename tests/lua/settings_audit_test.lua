@@ -208,9 +208,9 @@ for _, key in ipairs({ "quests", "gossip", "places", "readables" }) do
         local name = Name(control)
         if not control.layoutReason and name ~= "Enable" then table.insert(live, name) end
     end
-    -- Read Automatically and NPC Voice Before Reading cover Gossip's window too: they stay live
-    -- on the Quests page while Gossip is on. Stop When Window Closes is quest-only.
-    local shared = key == "quests" and "Read Automatically, NPC Voice Before Reading" or ""
+    -- Read Automatically, Stop When Window Closes and NPC Voice Before Reading cover Gossip's
+    -- window too: they stay live on the Quests page while Gossip is on.
+    local shared = key == "quests" and "Read Automatically, Stop When Window Closes, NPC Voice Before Reading" or ""
     Expect(page.name .. ", switched off, greys out everything on it but its switch", table.concat(live, ", "), shared)
     _G.Spoken:SetPartOn(key, true)
     env.Options:UpdateRows()
@@ -238,7 +238,7 @@ do
     Expect("...Chat Messages holding each module's debug switch, in the modules' order",
         rows[Dev.L.OPT_CHAT_SECTION], VO.L.OPT_DEBUG .. ", " .. Z.L.OPT_DEV_DEBUG .. ", " .. B.L.OPT_DEV_DEBUG)
     Expect("...Testing each module's tools", rows[Dev.L.OPT_TESTING_SECTION],
-        VO.L.OPT_DEV_MOCK_MISSING .. ", " .. Z.L.OPT_DEV_PREVIEW)
+        Dev.L.OPT_COPY_TEXT .. ", " .. VO.L.OPT_DEV_MOCK_MISSING .. ", " .. Z.L.OPT_DEV_PREVIEW)
 end
 
 ---------------------------------------------------------------- Reset All and the Unlock switches

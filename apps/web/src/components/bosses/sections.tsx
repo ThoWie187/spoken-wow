@@ -1,9 +1,8 @@
-import type { ExplorerSection } from "@/components/explorer/section";
+import type { ExplorerSection, SectionWords } from "@/components/explorer/section";
 import WowheadLink from "@/components/WowheadLink";
 import type { InstanceFacet } from "@/lib/bosses/catalogue";
 import { FIELDS, filterParams, filtersFromParams, type LineFilters } from "@/lib/bosses/filters";
 import type { ResultLine } from "@/lib/bosses/search";
-import { wowheadEntityUrl } from "@/lib/wowhead";
 
 export type BossesSection = ExplorerSection<ResultLine, LineFilters>;
 
@@ -11,19 +10,20 @@ export type BossesSection = ExplorerSection<ResultLine, LineFilters>;
  * `instances` feeds the instance dropdown. Its count is the bosses with a story in the page's
  * language out of all of them, so an instance waiting to be written reads as such.
  */
-export function bossesSection(instances: InstanceFacet[] = []): BossesSection {
+export function bossesSection(instances: InstanceFacet[] = [], words: SectionWords): BossesSection {
   return {
     source: "bosses",
     api: "/api/bosses",
     textApi: "story",
-    facetLabel: "Instance",
+    facetLabel: words.facet,
     facets: instances.map((instance) => ({
       value: instance.map,
       label: `${instance.name} (${instance.written}/${instance.count})`,
     })),
     chip: (line) => line.instanceName,
     shortText: false,
-    labels: { name: "Boss", text: "Story", search: "Search stories, bosses, instances…" },
+    labels: { name: words.name, text: words.text, search: words.search },
+    ownLineText: words.ownLine,
     // Names live in entity_name under the boss id, which the line id does not carry.
     nameOf: (line) => ({ kind: "boss", entityId: String(line.bossId) }),
     detail: (line) => (
@@ -34,7 +34,7 @@ export function bossesSection(instances: InstanceFacet[] = []): BossesSection {
         {line.creatureId !== null && (
           <>
             {" "}
-            · npc {line.creatureId} <WowheadLink href={wowheadEntityUrl("creature", line.creatureId)} />
+            · npc {line.creatureId} <WowheadLink npcType="creature" npcId={line.creatureId} />
           </>
         )}
       </>

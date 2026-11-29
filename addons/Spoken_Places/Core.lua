@@ -43,7 +43,8 @@ local defaults = {
 	fontSize = 12,
 	showPictures = true,
 	-- How bright the area under the pointer lights on a zone map; 0 turns the highlight off.
-	highlightOpacity = 0.35,
+	-- Off, so the map looks as the game draws it until a player asks for the highlight.
+	highlightOpacity = 0,
 	-- Off, so Azeroth's Compendium opens only the places this character has found (Discovery.lua).
 	showUndiscovered = false,
 	-- Azeroth's Compendium's Discovered Only, in its filter menu.
@@ -53,7 +54,7 @@ local defaults = {
 	autoplay = true,
 	autoplaySubzones = true,
 	-- On, because the game announces a discovery once per character: off, a character who
-	-- explored before installing hears nothing there, and Forget Places Heard reads nothing again.
+	-- explored before installing hears nothing there, and Forget Visited Places reads nothing again.
 	-- A new character hears its zone right after its valley at login, and a place it has heard,
 	-- from the Play button too, is not read again when the game announces its discovery.
 	autoplayExplored = true,
@@ -1165,7 +1166,8 @@ SlashCmdList["SPOKENPLACES"] = function(msg)
 	elseif cmd == "forget" then
 		if SpokenPlaces.ForgetAutoplayHistory then
 			SpokenPlaces:ForgetAutoplayHistory()
-			SpokenPlaces:Print(SpokenPlaces.L.OPT_FORGET_PLACES_DONE)
+			SpokenPlaces:Print(SpokenPlaces:SharesHistory() and
+				SpokenPlaces.L.OPT_FORGET_PLACES_SHARED_DONE or SpokenPlaces.L.OPT_FORGET_PLACES_DONE)
 		end
 	elseif cmd == "diagnostics" then
 		SpokenPlaces:ShowDiagnostics()

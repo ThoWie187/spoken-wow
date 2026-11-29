@@ -244,6 +244,10 @@ title over its page count, grouped so no pause or cue falls between them.
 gravestone read on the way waits for the book. The source has no queue limit, unlike places,
 whose cap drops the oldest waiting clip and here would drop what the player opened.
 
+The player keeps the reading's item icon and page material across its narrated pages, even
+after the readable window closes or another readable opens. Later pages take that appearance
+from the preceding clip; their words, timings and voice are still resolved page by page.
+
 **Settings and reading are kept apart, on purpose.** The settings (autoplay, whole book, one
 line, read once, stop when the book closes, close when read, the voice language and the
 Compendium's switches) live in Spoken's profile under `Writings`, bound by
@@ -348,7 +352,7 @@ showed the page this session (`SpokenReadables:TextLanguagePageText`), and in En
 decided page by page, so one readable can be in two languages. Its title follows the same way
 (`SpokenReadables:TitleIn`). A caption is in the same words whatever the voice, English on an
 English client, and in the recording's language only where the client's has none
-(`SpokenReadables:CaptionText`). An Italian or Vietnamese voice, which no client runs in, is
+(`SpokenReadables:CaptionText`). A voice no client runs in is
 captioned in its own words first. `make readables-places` reads
 the repack's world DB (`PLACES_MYSQL_*`) and its map files (`PLACES_MAPS`, the repack's `data/maps`
 folder; it stops without them). A quest places a readable only when the quests corpus or the
@@ -380,7 +384,11 @@ everything under it, a title lists itself under its place. The filter menu has F
 Only, which leave out what has nothing found or voiced and take it from the counts, By Zone (the
 default) or By Type, and the window's Unlock Unfound Readables, which makes every one readable
 here. Without it a readable not found yet is greyed with a padlock, and its page says to open it in
-the world. A filter that hides the chosen row moves the page to the nearest row above it that is
+the world. Carrying a readable's item in the bags finds it too, unopened, so a quest note handed
+in unread is not locked for good; it is not marked heard. A readable that is an item shows that item's icon,
+both on its Compendium page and during playback from it, even when the item is no longer in the bags.
+If no item icon is available, Compendium playback uses the same readable-type icon as the page header.
+A filter that hides the chosen row moves the page to the nearest row above it that is
 still listed, or to where the player stands; a row chosen only because the player stood there is
 chosen again. The window opens on where the player stands: the dungeon's line, else the zone's,
 else the continent's banner.
@@ -411,7 +419,7 @@ Highlight Words lights the word being read.
 
 ```bash
 CLIENT=forever make readables-deploy   # symlink Spoken_Readables and SpokenReadablesAudio into Forever (_forever_)
-make readables-status                  # what is installed where, and how many mp3s exist
+make readables-status                  # what is installed where, and how many clips exist
 ```
 
 `scripts/readables/deploy.sh` links only those two folders and defaults to Classic Era, so pass
@@ -445,7 +453,7 @@ fails before anything is sent. `make readables-package` builds `Spoken_Readables
 `readables/v<version>` tag, which `.github/workflows/release-addons.yaml` still builds.
 `scripts/readables/release.sh` carries the two ids in
 `target_curseforge()`, and an unknown target fails on the empty id rather than defaulting, for
-the reason `docs/quests/CLAUDE.md` gives: an id left in that function is an id something
+the reason `docs/quests/AGENTS.md` gives: an id left in that function is an id something
 eventually uploads to, and uploading a readables pack over another project is not recoverable
 from this side.
 

@@ -27,7 +27,7 @@ describe("how fish.audio is sent a line", () => {
 describe("a voice marker on fish.audio", () => {
   it("carries its slot's accent into the paragraphs after it", () => {
     const tags = { dwarf: "[Scottish accent]", goblin: "[nasal]" };
-    expect(SHAPE.fish("Aye.\n\n_goblin-male-zany_\nOne.\n\nTwo.", tags.dwarf, tags)).toBe(
+    expect(SHAPE.fish("Aye.\n\n_goblin-male-zany_\nOne.\n\nTwo.", tags.dwarf, { raceTags: tags })).toBe(
       ["[Scottish accent] Aye.", "_goblin-male-zany_", "[nasal] One.", "[nasal] Two."].join(
         PARAGRAPH_BREAK,
       ),
@@ -38,5 +38,14 @@ describe("a voice marker on fish.audio", () => {
 describe("how ElevenLabs is sent a line", () => {
   it("keeps its paragraph breaks as written, so its takes do not all turn stale", () => {
     expect(SHAPE.elevenlabs("One.\n\nTwo.", undefined)).toBe("One.\n\nTwo.");
+  });
+});
+
+describe("a span in a script with no lowercase letter, on either provider", () => {
+  // It must survive shaping as a direction, so segments() can hand it to the narrator.
+  it("is left whole for the narrator", () => {
+    const line = "唉。<他打开纸条。>好了。";
+    expect(SHAPE.elevenlabs(line, undefined)).toBe(line);
+    expect(SHAPE.fish(line, undefined)).toBe(line);
   });
 });

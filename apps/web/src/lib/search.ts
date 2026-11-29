@@ -17,7 +17,7 @@ import type { Corpus, CorpusLine } from "./corpus";
 import { npcKey } from "./corpus";
 import { baseLineId } from "./contributions/naming";
 import { audioRelPath } from "./audio";
-import { hasNarration, restoresOnlyNarration } from "./generation/narration";
+import { hasNarration, narratorOnly, restoresOnlyNarration } from "./generation/narration";
 import type { NpcType, Source } from "./line-fields";
 import type { LineIgnore } from "./quests/ignores";
 import { overrideOf, type LineOverride } from "./quests/override";
@@ -52,8 +52,15 @@ export type LineFilters = {
   /** Lines of any of these sources. */
   source?: Source[];
   npcType?: NpcType;
+  /** A uiMapID (lib/quests/zones.ts says which zones a line is in). */
+  zone?: number;
   /** Only lines carrying a capitalised <stage direction>, which a narrator reads. */
   narration?: boolean;
+  /**
+   * Leave out the lines the narrator reads every word of, by the voices regeneration will use.
+   * Not the inverse of `narration`: an NPC's line with a stage direction in it stays.
+   */
+  noNarrator?: boolean;
   /**
    * Which clients' lines (lib/quests/line-client.ts), in the Contributions pages' bins: Era +
    * Forever when absent, the clients the site voices. A lookup by `line` finds a line whatever
@@ -185,6 +192,8 @@ export type SearchContext = {
   broadcast?: Map<string, Exclude<BroadcastStatus, "none">>;
   /** Absent means nobody asked, or the database could not be reached. */
   levels?: Map<number, number>;
+  /** npcKey -> the zones players vouch an NPC stands in (lib/quests/sightings.ts), asked for by a zone filter. */
+  sightings?: ReadonlyMap<string, readonly number[]>;
 };
 
 export const NO_CONTEXT: SearchContext = { overrides: new Map() };
@@ -431,8 +440,10 @@ export function matchingLines(
     voice,
     source,
     npcType,
+    zone,
     client = DEFAULT_CLIENT_FILTER,
     narration = false,
+    noNarrator = false,
     line: lineId,
     overridden,
     dirty = false,
@@ -459,6 +470,7 @@ export function matchingLines(
     recordings,
     broadcast: broadcastOf,
     levels,
+    sightings,
   }: SearchContext = NO_CONTEXT,
 ): CorpusLine[] {
   const query = q.trim();
@@ -485,14 +497,17 @@ export function matchingLines(
   if (source?.length) lines = lines.filter((line) => source.includes(line.source));
   if (client !== "all" && !lineId) lines = lines.filter((line) => lineMatchesClient(line, client));
   if (npcType) lines = lines.filter((line) => line.npcType === npcType);
+  if (zone !== undefined) {
+    // The speakers vouched for in the zone, gathered once rather than looked up and scanned per line.
+    const inZone = new Set([...(sightings ?? [])].flatMap(([npc, zones]) => (zones.includes(zone) ? [npc] : [])));
+    lines = lines.filter((line) => inZone.has(npcKey(line)));
+  }
   // The *effective* text, matching the chip on the row and the text regeneration will send.
   // Reading line.text instead hid every line whose direction was restored by an override -
   // which is 314 of them, and the ones most worth finding.
-  if (narration) {
-    lines = lines.filter((line) =>
-      hasNarration(overrideOf(overrides, audioRelPath(line))?.text ?? line.text),
-    );
-  }
+  const textOf = (line: CorpusLine) => overrideOf(overrides, audioRelPath(line))?.text ?? line.text;
+  if (narration) lines = lines.filter((line) => hasNarration(textOf(line)));
+  if (noNarrator) lines = lines.filter((line) => !narratorOnly(line.voice, textOf(line)));
   // An id the corpus no longer carries matches nothing rather than everything, because a
   // report about a dropped line must not read as "here it is".
   if (lineId) lines = lines.filter((line) => line.lineId === lineId);

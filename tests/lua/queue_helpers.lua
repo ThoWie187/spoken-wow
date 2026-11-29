@@ -4,12 +4,14 @@ local M = {}
 
 local PLACES = (debug.getinfo(1, "S").source:match("^@(.*)/[^/]*$") or ".") .. "/../../addons/Spoken_Places/"
 
-function M.Fresh(stub, spokenDir)
-    stub.SetClient("11509")
+--- `client` is the stub's label for the client to load on, Classic Era's unless given.
+function M.Fresh(stub, spokenDir, client)
+    stub.SetClient(client or "11509")
     stub.ResetSound()
     stub.ResetTimers()
     local env = stub.LoadSpoken(spokenDir)
     env.Addon.db.char.IsPaused = false
+    env.Addon.db.char.IsMuted = false
     local quests = env.Sources:Register("quests", { title = "Quests", addon = "Spoken_Quests", order = 1 })
     local places = env.Sources:Register("places", { title = "Places", addon = "Spoken_Places", order = 2,
         queueLimit = 3, interClipGap = 0.25 })
@@ -86,7 +88,7 @@ end
 function M.LoadPlaces(addonDirectory, seed)
     local SpokenPlaces = seed or {}
     if not _G.SpokenCompendium then dofile(addonDirectory .. "../Spoken/UI/Compendium.lua") end
-    for _, file in ipairs({ "Language", "Core", "Audio", "Contribute" }) do
+    for _, file in ipairs({ "Language", "Core", "History", "Audio", "Contribute" }) do
         local chunk = assert(loadfile(addonDirectory .. file .. ".lua"))
         chunk("Spoken_Places", SpokenPlaces)
     end
@@ -119,6 +121,7 @@ function M.NewZoneLore()
         showMapPanel = true, panelSide = "RIGHT",
         panelWidth = 320, fontSize = 12, highlightOpacity = 0.35 }
     local Z = { printed = {}, heard = {}, zoneChanged = {}, clientLocale = "enUS" }
+    assert(loadfile(PLACES .. "History.lua"))("Spoken_Places", Z)
     -- Audio.lua's, which is not loaded here: no pack carries words.
     Z.PackLoreText = function() return nil end
     -- The addon's real English strings, so a label a file reads (a minimap entry, a button,

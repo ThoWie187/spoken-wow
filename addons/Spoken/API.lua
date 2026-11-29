@@ -1,12 +1,34 @@
 setfenv(1, SpokenEnv)
 
--- The public surface. Everything a feature addon may rely on is defined in this file;
--- nothing else on `Spoken` is a contract, and nothing here writes anywhere but `Spoken`.
+-- Spoken's API, in two tiers (docs/spoken/API.md).
 --
--- API_VERSION moves only on a breaking change. A feature addon's entire hard requirement
--- is `_G.Spoken and Spoken:IsCompatible(1)`.
+-- Public: a function whose doc comment starts with "Public." Any addon may call it. It is never
+-- removed or changed incompatibly, only deprecated behind a shim, and
+-- tests/lua/api_contract_test.lua pins the set.
+--
+-- Module: everything else on `Spoken`, wherever it is defined. It is how Spoken's own modules,
+-- which ship and version with it, reach the player, and it may change in any release.
+--
+-- API_VERSION is the frozen major: it moves only if a Public function breaks, which the policy
+-- forbids. A feature addon's whole hard requirement is `_G.Spoken and Spoken:IsCompatible(1)`.
+
+--- Public. The major version of the Public tier.
 Spoken.API_VERSION = 1
+--- Public. Spoken's release, such as "3.13.1". For a log line, never for feature detection.
 Spoken.ADDON_VERSION = AddonVersion
+
+-- A registration that is wrong fails at the caller's line, where its author sees it, rather than
+-- in the queue or a frame's draw later, where nothing names the addon that caused it.
+local function Require(ok, message)
+    if not ok then error("Spoken: " .. message, 3) end
+end
+
+-- A name taken twice replaces the first rather than raising: the modules register late, at their
+-- own setup, and another addon that took the name first must not stop one from loading.
+local function Put(registry, what, name, value)
+    if registry[name] then Developer:Log("api", "%s %q registered again; the new one replaces it", what, name) end
+    registry[name] = value
+end
 
 -- The shared dungeon data is Forever's, which holds every instance of the Classic-era clients.
 -- The vanilla instances end at map 533; every later one is Season of Discovery's or Forever's own.
@@ -60,7 +82,10 @@ function Spoken:ReportURL(section, path, language)
     return ("%s/%s/r/%s"):format(self.SITE_URL, section, path)
 end
 
----@param required number The API_VERSION the caller was written against.
+--- Public. Whether this Spoken keeps the contract of `required`, the API_VERSION the caller was
+--- written against.
+---@param required number
+---@return boolean
 function Spoken:IsCompatible(required)
     return type(required) == "number" and required <= self.API_VERSION
 end
@@ -69,7 +94,7 @@ end
 -- Sources: how a feature addon joins the player. See Sources.lua for the info shape.
 --------------------------------------------------------------------------------
 
----@param key string  "quests" | "places" | "readables"
+---@param key string  "quests" | "places" | "readables" | "bosses"
 ---@param info SpokenSourceInfo
 ---@return table source  Carries Enqueue, Continue, PlayNow, Remove, StopAll, AddGate, RecheckGates,
 ---                      Retry, CanPlay, SetQueueLimit and SetInterClipGap.
@@ -133,6 +158,36 @@ end
 --
 -- The player sets id, handle, source and nextSoundTimer; a caller never does.
 
+---@class SpokenClipPresent
+---@field header? string
+---@field label? string
+---@field transcript? string
+---@field font? string
+---@field timings? number[]|string
+---@field bullet? string
+---@field tint? number[]
+---@field portrait? table
+---@field actions? table[]
+
+--- The fields marked Public are what any addon may read on a clip GetNowPlaying, GetCaption or a
+--- callback hands it. The rest are for the module that queued the clip.
+---@class SpokenClip
+---@field key string                 Public. Unique within its source.
+---@field source table               Public: `source.key` ("quests", "places", ...) and `source.title` only.
+---@field length? number             Public. Seconds.
+---@field textOnly? boolean          Public. No recording: shown in the narrator for `length`.
+---@field present? SpokenClipPresent Public: `header`, `label`, `transcript` and `portrait.creatureID` only.
+---@field story? SpokenStoryTag      Public. The story PlayStory was asked for when it played this line.
+---@field path? string
+---@field text? string
+---@field priority? string
+---@field group? string
+---@field continues? boolean
+---@field span? table
+---@field addedCallback? fun(clip: SpokenClip)
+---@field startCallback? fun(clip: SpokenClip)
+---@field stopCallback? fun(clip: SpokenClip, finishedPlaying: boolean)
+
 --- Declare an action switchable, and what the player's settings should call it. Report has
 --- its own row; the modules still declare it for an older player, which has no such row.
 ---@param id string the action id, as it appears in a clip's presentation
@@ -144,7 +199,8 @@ end
 --- A row bullet, registered once by a feature addon so SpokenReadables needs no change to
 --- the player to have one of its own.
 function Spoken:RegisterBullet(id, texture, size)
-    Bullets[id] = { texture = texture, size = size }
+    Require(type(id) == "string", "RegisterBullet needs a string id")
+    Put(Bullets, "bullet", id, { texture = texture, size = size })
 end
 
 function Spoken:GetBullet(id)
@@ -154,7 +210,8 @@ end
 --- A portrait renderer: { Acquire(portrait, parent) -> frame, Update(frame, clip) -> bool,
 --- Release(frame) }. "texture", "model" and "none" ship with the player.
 function Spoken:RegisterPortraitRenderer(kind, renderer)
-    Renderers[kind] = renderer
+    Require(type(kind) == "string" and type(renderer) == "table", "RegisterPortraitRenderer needs a kind and a renderer")
+    Put(Renderers, "portrait renderer", kind, renderer)
 end
 
 function Spoken:GetPortraitRenderer(kind)
@@ -169,9 +226,9 @@ function Spoken:PrimePortrait(creatureID)
     if style and style ~= "classic" and style ~= "none" and StaticPortrait then StaticPortrait:Prime(creatureID) end
 end
 
---- Play, Skip and, with `report`, Report in a row on one of DialogueUI's dialogs (`dialog`, its
+--- Play, Previous, Skip and, with `report`, Report in a row on one of DialogueUI's dialogs (`dialog`, its
 --- quest window or its book view), for a feature addon to put its line's controls there.
---- `tooltip()` returns the tooltip the dialog uses. The row has `frame`, `play`, `skip` and
+--- `tooltip()` returns the tooltip the dialog uses. The row has `frame`, `play`, `previous`, `skip` and
 --- `report`; `row:SetTip(button, fill)`, `row:ShowTip(button)`, `row:RefreshTip(button)`,
 --- `row:HideTips()`, and `row:Place(buttons, anchor, force)`, right to left from `anchor`. Additive:
 --- guard on the field.
@@ -218,6 +275,12 @@ end
 --
 -- The same goes for the setting that hides those buttons: guard on the method, and an older
 -- player without it simply means the buttons are shown.
+
+--- Whether Forever's controller UI is on. Under it a game popup an addon opens breaks the d-pad
+--- (#165), so a feature addon shows its links in Spoken:ShowContribution instead.
+function Spoken:IsGamepadUI()
+    return Addon:IsGamepadUI()
+end
 
 --- Whether the player turned every Contribute button off in the Spoken settings.
 --- A feature addon asks this in its gap check, and re-asks on CONTRIBUTE_SETTINGS_CHANGED.
@@ -268,6 +331,185 @@ function Spoken:OpenSettings()
     Options:Open()
 end
 
+--------------------------------------------------------------------------------
+-- Narrators: narrator styles other addons draw themselves
+--------------------------------------------------------------------------------
+
+
+--- Public. Offer a narrator style of your own: a card among Spoken's narrator styles, titled
+--- `info.title` over `info.description`, with `info.picture` (a texture) where you give one.
+--- `info.addon` is your addon's folder, whose title names it on the card. While
+--- it is the style, Spoken shows none of its own windows and calls `info.Update(clip)` whenever the
+--- line to show changes: the clip to show, or nil to show nothing. Draw it yourself: ShowCaptions,
+--- CreateControl, CreatePortrait and CreateActions give it Spoken's own parts; the rest is on the
+--- Public API.
+--- `info.settings(layout)`, optional, adds a section of rows to Spoken's page, shown while it is
+--- the style. Register while your addon loads, so the card is there when the page is built. `id`
+--- taken twice replaces the first.
+---@param id string
+---@param info { addon: string, title: string, description: string, picture?: string, Update: fun(clip: SpokenClip?), settings?: fun(layout: table) }
+function Spoken:RegisterNarrator(id, info)
+    Require(type(id) == "string" and type(info) == "table" and type(info.addon) == "string" and type(info.title) == "string"
+        and type(info.description) == "string" and type(info.Update) == "function"
+        and (info.picture == nil or type(info.picture) == "string")
+        and (info.settings == nil or type(info.settings) == "function"),
+        "RegisterNarrator needs an id and a narrator with addon, title, description and Update")
+    Require(not Options.STYLE_LABELS[id], format("%q is one of Spoken's own narrator styles", id))
+    if Narrators.byId[id] then Developer:Log("api", "narrator %q registered again; the new one replaces it", id) end
+    Narrators:Register(id, { addon = info.addon, title = info.title, description = info.description, picture = info.picture,
+        Update = info.Update, settings = info.settings })
+end
+
+-- The controls handed out, kept current as the queue changes: weak, so a dropped one is let go.
+local controls = setmetatable({}, { __mode = "k" })
+local function Current(button)
+    Actions.SetPausable({ button })
+    if button.stops then Actions.SetPlayGlyph(button, Actions.HeadState()) end
+    if button.pauses then
+        Actions.SetPauseGlyph(button)
+        -- On a line kept whole Pause would only do what Stop does.
+        button:SetShown(SoundQueue:Resumes(SoundQueue:GetCurrentSound()))
+    end
+end
+Callbacks:Register("AUDIO_CHANGED", function()
+    for button in pairs(controls) do Current(button) end
+end)
+local CONTROLS = {
+    previous = Actions.PreviousButton,
+    skip = Actions.SkipButton,
+    stopall = Actions.EjectButton,
+    stop = function(parent)
+        local function Speaking() return SoundQueue:GetCurrentSound() ~= nil end
+        local button = Actions.StopButton(parent, Speaking)
+        button.stops = true
+        button.canAct = function() return Speaking() and SoundQueue:CanBePaused() end
+        return button
+    end,
+    pause = function(parent)
+        local button = Actions.PauseButton(parent, function() return SoundQueue:GetCurrentSound() ~= nil end)
+        button.pauses = true
+        return button
+    end,
+}
+
+--- Public. One of Spoken's round buttons, as its own windows have them, for a window of your own:
+--- "previous" (back a line), "pause" (Pause, or Resume from the sentence once paused), "stop" (Stop,
+--- or Replay once stopped), "skip" (the next line) or "stopall" (stop and clear every line). It acts
+--- when clicked, names itself in its tooltip and greys out while it can do nothing; Spoken keeps all
+--- of that current. "pause" shows only on a line its pack keeps as sentences. Anchor it yourself.
+---@param parent table a frame
+---@param kind string
+---@return table button
+function Spoken:CreateControl(parent, kind)
+    Require(type(parent) == "table" and CONTROLS[kind] ~= nil,
+        "CreateControl needs a parent frame and \"previous\", \"pause\", \"stop\", \"skip\" or \"stopall\"")
+    local button = CONTROLS[kind](parent)
+    controls[button] = true
+    button:HookScript("OnShow", Current)
+    Current(button)
+    return button
+end
+
+--- Public. Spoken's round portrait, `size` across, for a window of your own: `portrait:SetClip(clip)`
+--- shows the line's speaker as Spoken's windows do (their face, else the line's own picture) with the
+--- line's badge on the ring, and draws the face again once the game has it; nil shows nobody.
+--- `portrait:SetRingColor(r, g, b)` tints the ring; with no colour, the ring is Spoken's again.
+--- Anchor it yourself.
+---@param parent table a frame
+---@param size number
+---@return table portrait
+function Spoken:CreatePortrait(parent, size)
+    Require(type(parent) == "table" and type(size) == "number", "CreatePortrait needs a parent frame and a size")
+    local portrait = Face.Build(parent, size, parent:GetFrameLevel() + 2)
+    function portrait:SetClip(clip)
+        self.clip = clip
+        Face.Show(self, clip)
+    end
+    function portrait:SetRingColor(r, g, b)
+        if r then self.ring:SetVertexColor(r, g, b) else Actions.TintWithRings(self.ring) end
+    end
+    -- A face the game had not cached when the line came is drawn once it has; Spoken's own windows
+    -- ask the same while they show.
+    portrait:HookScript("OnUpdate", function(self)
+        if self.clip and StaticPortrait:Resolved() then Face.Show(self, self.clip) end
+    end)
+    return portrait
+end
+
+--- Public. The line's own buttons, as Spoken's windows show them beside its controls: Report, and
+--- whatever the module that queued the line adds, minus those the player hid in Spoken's settings.
+--- `row:SetClip(clip)` puts them in the row, left to right, and sizes the row to them; nil empties
+--- it. Anchor the row yourself.
+---@param parent table a frame
+---@return table row
+function Spoken:CreateActions(parent)
+    Require(type(parent) == "table", "CreateActions needs a parent frame")
+    local row = CreateFrame("Frame", nil, parent)
+    row:SetSize(1, 1)
+    Actions:Build(row)
+    function row:SetClip(clip)
+        Actions:Configure(self, clip)
+        local shown = {}
+        for _, button in ipairs(self.actions.buttons) do
+            -- One anchored to a window's header stands in for a control a window has; here it has none.
+            if button.action.anchor == "header" then button:Hide() else table.insert(shown, button) end
+        end
+        Actions.LayOutRow(self, shown, Actions.ROUND_GAP)
+    end
+    return row
+end
+
+---@class SpokenSpeaker
+---@field creatureID? number
+---@field guid? string
+---@field sex? string   "male" | "female"
+---@field body? string  as the voice packs name it: "nightelf-female"
+---@field race? string  the body's race: "nightelf", "scourge"
+
+--- Public. Who speaks `clip`, as far as Spoken knows: each field nil where it does not. The body
+--- and race come from the voice packs, or from the speaker's model once Spoken has read it for its
+--- own needs; SPEAKER_CHANGED fires with the clip then, and may fire more than once for one line.
+--- Nil for anything but a clip. A copy, yours to keep.
+---@param clip SpokenClip
+---@return SpokenSpeaker?
+function Spoken:GetSpeaker(clip)
+    if type(clip) ~= "table" then return nil end
+    local source = clip.source
+    local known = {}
+    if source and type(source.speaker) == "function" then
+        local ok, answer = pcall(source.speaker, clip)
+        if ok and type(answer) == "table" then known = answer end
+    end
+    local portrait = clip.present and clip.present.portrait
+    return {
+        creatureID = known.creatureID or (portrait and portrait.creatureID),
+        guid = known.guid, sex = known.sex, body = known.body, race = known.race,
+    }
+end
+
+--- Public. Spoken's captions of the line shown, in `parent`: from its top left, `width` wide, with the
+--- player's Word Size, Rows at Once, Highlight Words and Type Words Out, scrolling as they are read.
+--- Returns the height they take, 0 where the line shows no words; call it again on each Update to
+--- size your window to them.
+---@param parent table a frame
+---@param width number
+---@return number height
+function Spoken:ShowCaptions(parent, width)
+    Require(type(parent) == "table" and type(width) == "number", "ShowCaptions needs a parent frame and a width")
+    if not Transcript.frame then return 0 end
+    local height = Transcript:HeightForClip(PlayerFrame:Current())
+    Transcript:Dock(parent, parent, "TOPLEFT", 0, 0, width, height)
+    return height
+end
+
+--- Public. Offer the player the narrator style `id`, which this addon registered, once ever,
+--- whatever style they have now; not where it is theirs already. Offers from every addon made at
+--- login, or close together later, come in one window, each a card beside the player's own style.
+---@param id string
+function Spoken:SuggestNarrator(id)
+    if type(id) == "string" then Narrators:Suggest(id) end
+end
+
 --- Re-read the speaking clip's presentation -- after a setting changed an action's
 --- label, say. Cheap; the frame rebuilds from the queue every time anyway.
 function Spoken:RefreshPlayer()
@@ -282,9 +524,12 @@ function Spoken:AddSettingsPage(panel, name, order, layout, scroller)
     return Options:AddPage(panel, name, order, layout, scroller)
 end
 
---- Whether a part of Spoken is switched on in the settings (Sources:IsTurnedOff), for the
---- switch each feature addon puts at the top of its own page. `key` is its source key.
+--- Public. Whether a part of Spoken is switched on in the settings: "quests", "places",
+--- "readables" or "bosses". A part the player never switched off is on, installed or not.
+---@param key string
+---@return boolean
 function Spoken:IsPartOn(key)
+    if type(key) ~= "string" then return false end
     return not Sources:IsTurnedOff(key)
 end
 
@@ -313,7 +558,7 @@ local PACK_FOLDERS = { quests = "SpokenQuestsAudio", places = "SpokenPlacesAudio
     bosses = "SpokenBossesAudio" }
 -- The start of each language's quests slugs, which the four packs' pages finish.
 local QUESTS_SLUGS = { deDE = "spoken-german", esES = "spoken-spanish-eu", esMX = "spoken-spanish-al", frFR = "spoken-french",
-    itIT = "spoken-italian", koKR = "spoken-korean", ptBR = "spoken-portuguese", ruRU = "spoken-russian",
+    koKR = "spoken-korean", ptBR = "spoken-portuguese", ruRU = "spoken-russian",
     zhCN = "spoken-chinese-simplified", zhTW = "spoken-chinese-traditional" }
 local QUESTS_SIDES = { { "alliance", "Alliance", "-audio-quests-alliance" }, { "horde", "Horde", "-audio-quests-horde" },
     { "shared", "Shared", "-audio-quests-shared" }, { "gossip", "Gossip", "-audio-gossip" } }
@@ -328,13 +573,6 @@ local PACK_PAGES = {
         frFR = "spoken-french-audio-bosses", koKR = "spoken-korean-audio-bosses", ptBR = "spoken-portuguese-audio-bosses",
         ruRU = "spoken-russian-audio-bosses", zhCN = "spoken-chinese-simplified-audio-bosses", zhTW = "spoken-chinese-traditional-audio-bosses" },
 }
--- The packs with no CurseForge project yet, by their release tag: got from the repository's releases.
-local RELEASES = "https://github.com/rusty-key/spoken-wow/releases?q="
-local PACK_RELEASES = {
-    places = { itIT = "places-audio-itIT" },
-    readables = { itIT = "readables-audio-itIT" },
-    bosses = { itIT = "bosses-audio-itIT" },
-}
 
 --- The voice pack `module` ("quests", "places", "readables" or "bosses") has in `lang`, English's aside: the folder
 --- it installs as and the address to get it, or nil where that language has none.
@@ -346,8 +584,6 @@ function Spoken:VoicePack(module, lang)
     end
     local page = PACK_PAGES[module] and PACK_PAGES[module][lang]
     if page then return PACK_FOLDERS[module] .. "_" .. lang, CURSEFORGE .. page end
-    local release = PACK_RELEASES[module] and PACK_RELEASES[module][lang]
-    if release then return PACK_FOLDERS[module] .. "_" .. lang, RELEASES .. release end
     return nil
 end
 
@@ -691,10 +927,14 @@ function Spoken:InterfaceIn(...)
     return Interface:In(...)
 end
 
---- For an interface pack (docs/contributors/INTERFACE-PACKS.md): the strings of `module` ("Spoken",
---- "Quests", "Places", "Readables", "Bosses" or "Developer") in the language `code`, keyed as the
---- module's English. Kept only where `code` is the session's Interface Language; returns whether
---- they were.
+--- Public. For an interface pack (docs/contributors/INTERFACE-PACKS.md): the strings of `module`
+--- ("Spoken", "Quests", "Places", "Readables", "Bosses" or "Developer") in the language `code`,
+--- keyed as the module's English. Kept only where `code` is the session's Interface Language;
+--- returns whether they were.
+---@param code string
+---@param module string
+---@param strings table<string, string>
+---@return boolean kept
 function Spoken:RegisterInterfaceStrings(code, module, strings)
     return Interface:Register(code, module, strings)
 end
@@ -725,9 +965,13 @@ function Spoken:SetTextLanguage(code)
     return ok
 end
 
---- For a text pack (docs/contributors/TEXT-PACKS.md): the words of `section` ("quests",
+--- Public. For a text pack (docs/contributors/TEXT-PACKS.md): the words of `section` ("quests",
 --- "readables", "bosses" or "places") in the language `code`. Kept only where `code` is the Text
 --- Language; returns whether they were.
+---@param code string
+---@param section string
+---@param data table
+---@return boolean kept
 function Spoken:RegisterText(code, section, data)
     return Texts:Register(code, section, data)
 end
@@ -863,10 +1107,18 @@ function Spoken:GetCurrent()
     return SoundQueue:GetCurrentSound()
 end
 
---- The head only if it is speaking or paused mid-clip. Controls read this: a held clip
---- sits at the head making no sound, and offering Pause over silence lies.
+--- Public. The line speaking or paused, or nil. A line held at the head of the queue, waiting on a
+--- gate such as combat, makes no sound and is not returned: offering Pause over silence lies.
+--- The clip is Spoken's own, the same table the callbacks pass: read it, never change it.
+---@return SpokenClip? clip
 function Spoken:GetNowPlaying()
     return SoundQueue:GetNowPlaying()
+end
+
+--- Public. Whether Previous has a line to go back to.
+---@return boolean
+function Spoken:CanPrevious()
+    return SoundQueue:CanPrevious()
 end
 
 --- A shallow copy.
@@ -874,61 +1126,117 @@ function Spoken:GetQueue()
     return SoundQueue:GetQueue()
 end
 
+--- Public. How many lines are queued, the one at the head included.
+---@return integer
 function Spoken:GetQueueSize()
     return SoundQueue:GetQueueSize()
 end
 
---- Excludes the speaking head.
+--- Public. How many lines wait behind the one at the head.
+---@return integer
 function Spoken:GetWaitingCount()
     return SoundQueue:GetWaitingCount()
 end
 
+--- Public. Whether a line is speaking now; with `clip`, whether that one is.
+---@param clip? SpokenClip
+---@return boolean
 function Spoken:IsPlaying(clip)
     return SoundQueue:IsPlaying(clip)
 end
 
+--- Public. Whether the player paused the queue. It stays paused across a reload.
+---@return boolean
 function Spoken:IsPaused()
     return SoundQueue:IsPaused()
 end
 
+function Spoken:IsMuted()
+    return SoundQueue:IsMuted()
+end
+
+--- A Play button's state for `clip` (nil when not queued): "play", "stop", "replay", "queue" or
+--- "queued".
+function Spoken:PlayState(clip)
+    return SoundQueue:PlayState(clip)
+end
+
+--- Public. Why `clip` waits at the head without speaking, in the player's words (in combat, say), or
+--- nil where nothing holds it.
+---@param clip SpokenClip
+---@return string?
 function Spoken:GetHeldReason(clip)
+    if type(clip) ~= "table" then return nil end
     return SoundQueue:GetHeldReason(clip)
 end
 
---- Pause is stop, and resume replays from the start: the client has no seek.
+--- Public. Pause the queue. The client has no seek, so the line stops and Resume replays it
+--- from its start, or from its sentence where the line is kept as pieces. Returns false where it
+--- was already paused.
+---@return boolean
 function Spoken:Pause()
     return SoundQueue:PauseQueue()
 end
 
+--- Public. Resume a paused queue. Returns false where it was not paused.
+---@return boolean
 function Spoken:Resume()
     return SoundQueue:ResumeQueue()
 end
 
+--- Stop, or Replay a stopped line from its start, as the Stop or Replay button does. A line paused
+--- at a sentence plays on from it.
 function Spoken:TogglePause()
-    return SoundQueue:TogglePauseQueue()
+    if SoundQueue:HaltedBy() == "pause" then
+        return SoundQueue:ResumeQueue()
+    end
+    return SoundQueue:ToggleStopQueue()
+end
+
+function Spoken:Mute()
+    return SoundQueue:SetMuted(true)
+end
+
+function Spoken:Unmute()
+    return SoundQueue:SetMuted(false)
+end
+
+function Spoken:ToggleMute()
+    return SoundQueue:ToggleMuted()
 end
 
 --- The player's round button, the same one its subtitle shows, for a feature addon's own
 --- window: `kind` "play" (Play's glyph; `button:SetPlaying(on)` shows Stop while a line
---- speaks), "skip" (Skip's glyph; a click skips the line speaking, so it needs no OnClick),
+--- speaks), "previous" (Previous's glyph; a click replays from the short history), "skip"
+--- (Skip's glyph; a click skips the line speaking, so it needs no OnClick),
 --- "report" (the bug), or "icon" (the texture `icon`, cut round). Anchor it and give it OnClick
---- yourself. Play and Skip grey out while disabled.
+--- yourself. Play, Previous and Skip grey out while disabled.
 function Spoken:CreateRoundButton(parent, kind, name, icon)
     return Actions.NewRound(parent, kind, name, icon)
 end
 
 --- `button`, a Button the caller made, dressed as a square Play button with the game's checkbox for
---- its border (`button:SetState("play" | "stop")`, `button:MatchBox(checkbox)`): the quest log's rows.
+--- its border (`button:SetState(state)`, a state of `Spoken:PlayState`, `button:MatchBox(checkbox)`): the quest log's rows.
 function Spoken:DressBoxButton(button)
     return Actions.BoxPlay(button)
 end
 
---- End the head; the backlog runs.
+--- Public. End the line at the head, speaking or held, and go on to the next. Returns whether a
+--- line was skipped: false too for a line the client gave no handle to stop, which plays on.
+---@return boolean
 function Spoken:Skip()
     return SoundQueue:Skip()
 end
 
---- Everything, every source, and the paused flag with it.
+--- Public. Replay the line before the current one, or the most recent line after the queue drained.
+--- Returns whether there was one.
+---@return boolean
+function Spoken:Previous()
+    return SoundQueue:Previous()
+end
+
+--- Public. Stop and clear every line of every source, and unpause. A line speaking that the
+--- client gave no handle to stop stays at the head and plays to its end.
 function Spoken:StopAll()
     SoundQueue:RemoveAllSoundsFromQueue()
 end
@@ -972,30 +1280,38 @@ function Spoken:AddGate(fn)
 end
 
 --------------------------------------------------------------------------------
--- Stories: a dungeon's or a boss's, for another addon's Play button
+-- Stories: a dungeon's, a boss's or a quest's, for another addon's Play button
 --------------------------------------------------------------------------------
 --
 -- Keyed by the game's own ids, so a caller needs none of the modules' keys:
 --   "instance"  an instance map id (GetInstanceInfo's 8th value), told by Spoken_Places
 --   "boss"      an encounter id (ENCOUNTER_START's first argument), told by Spoken_Bosses; a fight
 --               of two bosses plays the first with a story
+--   "quest"     a quest id, told by Spoken_Quests: the first part a pack voices of its offer, its
+--               progress and, once it is handed in, its hand-in
 -- Only a voiced story counts, with its module on and the story not locked for this character.
 -- No event covers every change to HasStory: ask it as a button shows and on AUDIO_CHANGED and
--- PART_SWITCHED. Bosses meets a boss in its own ENCOUNTER_START handler, which may run after the
--- caller's, so ask a frame later. Additive: guard on the field, `if Spoken.PlayStory then`.
+-- PART_SWITCHED, and a quest's on QUEST_ACCEPTED, QUEST_REMOVED and QUEST_TURNED_IN. Bosses meets a
+-- boss in its own ENCOUNTER_START handler, which may run after the caller's, so ask a frame later.
+-- A kind with no teller, because its module is missing, answers false to all four.
+-- Additive: guard on the field, `if Spoken.PlayStory then`.
 
 local storyTellers = {}
 
---- For a module: who tells the stories of `kind`. `teller.source` is the module's source;
+--- Who tells the stories of `kind`. `teller.source` is the module's source;
 --- `teller.Keys(id)` lists the clip keys of the story `id`, a story per boss of an encounter; and
 --- `teller.Clip(id, key)` builds the clip of one, or nil where it cannot be played now.
 function Spoken:RegisterStoryTeller(kind, teller)
-    storyTellers[kind] = teller
+    Require(type(kind) == "string" and type(teller) == "table" and type(teller.source) == "table"
+        and type(teller.Keys) == "function" and type(teller.Clip) == "function",
+        "RegisterStoryTeller needs a kind and a teller with source, Keys and Clip")
+    Put(storyTellers, "story teller", kind, teller)
 end
 
 -- The teller of `kind` and the clip keys of its story `id`, or nil.
 local function Story(kind, id)
-    local teller = id ~= nil and storyTellers[kind]
+    -- Another addon passes whatever it has, and a teller's game calls throw on a wrong type.
+    local teller = type(id) == "number" and storyTellers[kind]
     if teller then return teller, teller.Keys(id) end
 end
 
@@ -1016,14 +1332,18 @@ local function Tells(teller, keys, clip)
     return false
 end
 
---- Whether the story `id` of `kind` ("instance" or "boss") can be played now.
+--- Public. Whether the story `id` of `kind` ("instance", "boss" or "quest") can be played now.
+---@param kind string
+---@param id number
 ---@return boolean
 function Spoken:HasStory(kind, id)
     return Playable(kind, id) ~= nil
 end
 
---- Plays the story as the Compendium's Play does: at once where nothing speaks, else behind the line
---- speaking. Returns whether it plays or waits.
+--- Public. Plays the story as the Compendium's Play does: at once where nothing speaks, else behind
+--- the line speaking. Returns whether it plays or waits.
+---@param kind string
+---@param id number
 ---@return boolean
 function Spoken:PlayStory(kind, id)
     local teller, clip = Playable(kind, id)
@@ -1038,15 +1358,19 @@ function Spoken:PlayStory(kind, id)
     return playing
 end
 
---- Whether the story is speaking: not waiting, held or paused.
+--- Public. Whether the story is speaking: not waiting, held or paused.
+---@param kind string
+---@param id number
 ---@return boolean
 function Spoken:IsPlayingStory(kind, id)
     local teller, keys = Story(kind, id)
     return teller ~= nil and not SoundQueue:IsPaused() and Tells(teller, keys, SoundQueue:GetNowPlaying())
 end
 
---- Stops the story, speaking or waiting, and leaves every other line alone. Returns whether it was
---- in the queue.
+--- Public. Stops the story, speaking or waiting, and leaves every other line alone. Returns whether
+--- it was in the queue.
+---@param kind string
+---@param id number
 ---@return boolean
 function Spoken:StopStory(kind, id)
     local teller, keys = Story(kind, id)
@@ -1055,6 +1379,24 @@ function Spoken:StopStory(kind, id)
         if Tells(teller, keys, clip) and teller.source:Remove(clip) then stopped = true end
     end
     return stopped
+end
+
+-- Features a caller may ask Supports about. A name is added with the feature and never removed.
+local FEATURES = {
+    stories = true, captions = true, callbacks = true, log = true, narrators = true,
+    ["text-packs"] = true, ["interface-packs"] = true,
+}
+
+--- Public. Whether this Spoken has `feature`: a name from docs/spoken/API.md, or "story:<kind>"
+--- for a kind of story whose module is installed and has registered ("story:boss"). False for
+--- anything else.
+---@param feature string
+---@return boolean
+function Spoken:Supports(feature)
+    if type(feature) ~= "string" then return false end
+    local kind = feature:match("^story:(.+)$")
+    if kind then return storyTellers[kind] ~= nil end
+    return FEATURES[feature] == true
 end
 
 --- False in a battleground or arena with Read in Battlegrounds off, where a source's Enqueue
@@ -1074,17 +1416,35 @@ end
 
 local caption = {}
 
---- The speaking clip's caption, kept current even while the captions are hidden or off:
----   { clip, words, totalWeight, progress, speaking, activeWord, highlight, typewriter,
----     typewriterBy, timed, story }
---- words[i] = { text, start, finish, first, last, joined }: start/finish are the word's share
---- of the recording, in units of totalWeight; first/last its bytes in the clip's text. timed is
---- true when they come from the clip's present.timings, and totalWeight is then its length.
---- progress is nil for a clip with no length; activeWord is set only while speaking.
---- highlight and typewriter are the player's Highlight Words and Type Words Out (false with
---- Show Words off); typewriterBy is "letter" or "word". story is the { kind, id } PlayStory was
---- asked for when it played this line, else nil. Read-only, and the same table on every call. nil
---- without a clip.
+---@class SpokenCaptionWord
+---@field text string
+---@field start number    where the word starts, in units of the caption's totalWeight
+---@field finish number   where it ends, in the same units
+---@field first integer   its first byte in the clip's text
+---@field last integer    its last byte in the clip's text
+---@field joined boolean  cut from the same run of text as the word before it, with no space between (Chinese)
+
+---@class SpokenStoryTag
+---@field kind string  "instance" | "boss" | "quest"
+---@field id number
+
+---@class SpokenCaption
+---@field clip SpokenClip
+---@field words SpokenCaptionWord[]
+---@field totalWeight number   the words' span; the clip's length when `timed`
+---@field progress? number     the share of the recording played, 0 to 1; nil for a clip with no length
+---@field speaking boolean
+---@field activeWord? integer  the word being read, set only while speaking
+---@field timed boolean        the words' times come from the clip's present.timings, not an estimate
+---@field highlight boolean    the player's Highlight Words, false with Show Words off
+---@field typewriter boolean   the player's Type Words Out, false with Show Words off
+---@field typewriterBy string  "letter" | "word"
+---@field story? SpokenStoryTag the story PlayStory was asked for when it played this line
+
+--- Public. The speaking clip's caption, kept current even while the captions are hidden or off,
+--- or nil without a clip. Caption views call it every frame, so it is the same table on every
+--- call, and its words and clip are Spoken's own: read them, never change them.
+---@return SpokenCaption?
 function Spoken:GetCaption()
     if not Transcript.clip or not Transcript.words then return nil end
     -- Not read from what the captions last drew: they update only while shown, and
@@ -1100,9 +1460,12 @@ function Spoken:GetCaption()
     return caption
 end
 
---- Highlight Words, Type Words Out and Type Out By as GetCaption gives them, with or without a
---- clip, for a view that prepares a line before it plays. The first two are false with Show
---- Words off; Type Out By is "letter" or "word" either way.
+--- Public. Highlight Words, Type Words Out and Type Out By as GetCaption gives them, with or
+--- without a clip, for a view that prepares a line before it plays. The first two are false with
+--- Show Words off; Type Out By is "letter" or "word" either way.
+---@return boolean highlight
+---@return boolean typewriter
+---@return string typewriterBy
 function Spoken:GetCaptionOptions()
     local cfg = Addon:Profile("Transcript")
     local by = cfg.TypewriterBy == "word" and "word" or "letter"
@@ -1117,16 +1480,22 @@ function Spoken:WordMarks()
     return WordMarks
 end
 
---- Split text into words as the captions do (a Chinese character is a word), each with its
---- bytes in text as first/last, so the caller can find GetCaption's word in its own copy of
---- the line. Escape sequences are not removed.
+--- Public. Split text into words as the captions do (a Chinese character is a word), each with
+--- its bytes in text as first/last, so the caller can find GetCaption's word in its own copy of
+--- the line. Escape sequences are not removed. Nil for anything but a string.
+---@param text string
+---@return SpokenCaptionWord[]? words
+---@return number? totalWeight
 function Spoken:SplitCaption(text)
     if type(text) ~= "string" then return nil end
     return Transcript:Split(text)
 end
 
---- The words the captions show for `transcript`, escape sequences removed: what
---- present.timings lists, one time per word.
+--- Public. The words the captions show for `transcript`, escape sequences removed: what
+--- present.timings lists, one time per word. Nil for anything but a string.
+---@param transcript string
+---@return SpokenCaptionWord[]? words
+---@return number? totalWeight
 function Spoken:CaptionWords(transcript)
     if type(transcript) ~= "string" then return nil end
     return Transcript:Split(Transcript:CleanText(transcript))
@@ -1136,23 +1505,37 @@ end
 -- Callbacks
 --------------------------------------------------------------------------------
 --
---   AUDIO_CHANGED      ()                  coarse; after every mutation
+-- Public events: their names and payloads are frozen.
+--   AUDIO_CHANGED      ()                  coarse; after every change to the queue
 --   CLIP_QUEUED        (clip)
 --   CLIP_STARTED       (clip)
---   CLIP_STOPPED       (clip, finishedPlaying)
---   CLIP_DROPPED       (clip, reason)      queue-limit | outranked | missing | an admit reason
+--   CLIP_STOPPED       (clip, finishedPlaying) left the queue by Skip, StopAll or its module, started or not
+--   CLIP_DROPPED       (clip, reason)      Spoken took it out unheard: "queue-limit" | "outranked" | "missing" | "refused" | an admit reason
 --   QUEUE_EMPTY        ()
---   SOURCE_REGISTERED  (source)
 --   PART_SWITCHED      (key, on)           a part was switched on or off in Spoken's settings
+--   SPEAKER_CHANGED    (clip)              more is known of who speaks it (Spoken:GetSpeaker)
+--
+-- Module events, for Spoken's own modules:
+--   SOURCE_REGISTERED  (source)
 --   CONTRIBUTE_SETTINGS_CHANGED ()          the hide-Contribute-buttons setting was toggled
 --   REPORT_SETTINGS_CHANGED     ()          the hide-Report-buttons setting was toggled
---   VOICE_PACKS_LOADED          ()          the quest and gossip voice packs found at login have loaded
+--   VOICE_PACKS_LOADED          ()          Spoken_Quests: the quest and gossip voice packs found at login have loaded
 --   COMPENDIUM_FONT_CHANGED     ()          the Compendium's Text Size changed (Spoken:CompendiumFontSize)
+--   DEVELOPER_REGISTERED        ()          Spoken_Developer registered (Spoken:RegisterDeveloper)
+--   DEVELOPER_SETTINGS_ADDED    (build)     a section was handed in with Spoken:AddDeveloperSettings
 
+--- Public. Call `fn` with the event's payload each time `event` fires. An error in `fn` is caught
+--- and kept for `/spoken diagnostics`, and the other handlers still run.
+---@param event string
+---@param fn function
+---@return table handle for UnregisterCallback
 function Spoken:RegisterCallback(event, fn)
+    Require(type(event) == "string" and type(fn) == "function", "RegisterCallback needs an event name and a function")
     return Callbacks:Register(event, fn)
 end
 
+--- Public. Stop the handler RegisterCallback returned `handle` for.
+---@param handle table
 function Spoken:UnregisterCallback(handle)
     Callbacks:Unregister(handle)
 end
@@ -1206,25 +1589,31 @@ end
 --------------------------------------------------------------------------------
 --
 -- Spoken keeps no log and draws no Developer page: the Spoken_Developer module does, and
--- registers here. Without it, every call below does nothing and answers nil or false. Additive,
--- so API_VERSION does not move: guard on the field.
+-- registers here. Without it, every call below does nothing and answers nil, false or an empty
+-- list. Additive, so API_VERSION does not move: guard on the field.
 
 --- For the module: hand Spoken the functions it calls (see Developer.lua).
 function Spoken:RegisterDeveloper(provider)
     Developer:Register(provider)
 end
 
---- Whether the module is installed, and with it the debug log.
+--- Public. Whether Spoken_Developer is installed, and with it the debug log.
+---@return boolean
 function Spoken:HasLog()
     return Developer.provider ~= nil
 end
 
---- One line in the debug log, while it is on. `message` is a format string when arguments
---- follow (four at most: format a longer line yourself); `category` a short word of your own.
+--- Public. One line in the debug log, while it is on. `message` is a format string when
+--- arguments follow (four at most: format a longer line yourself); `category` a short word of
+--- your own.
+---@param category string
+---@param message string
 function Spoken:Log(category, message, a, b, c, d)
     Developer:Log(category, message, a, b, c, d)
 end
 
+--- Public. Whether the debug log keeps lines now.
+---@return boolean
 function Spoken:IsLogOn()
     return Developer:IsLogOn()
 end
@@ -1250,11 +1639,15 @@ function Spoken:ShowLog(count)
     return Developer:Call("Show", count)
 end
 
---- Logs to read beside this one, such as other computers' that an addon collected. `list()`
---- returns { { name, lines, offset }, ... }: lines as the log writes them, on their own clock,
---- `offset` the seconds that put them on this one. `clear()`, optional, drops them when the log
---- is cleared.
+--- Public. Logs to read beside this one, such as other computers' that an addon collected.
+--- `list()` returns { { name, lines, offset }, ... }: lines as the log writes them, on their own
+--- clock, `offset` the seconds that put them on this one. `clear()`, optional, drops them when the
+--- log is cleared.
+---@param list fun(): table[]
+---@param clear? fun()
 function Spoken:AddLogSource(list, clear)
+    Require(type(list) == "function" and (clear == nil or type(clear) == "function"),
+        "AddLogSource needs a list function and, optionally, a clear function")
     Developer:Call("AddSource", list, clear)
 end
 
@@ -1293,10 +1686,13 @@ function Spoken:GetDeveloperSettings()
     return list
 end
 
---- A feature addon's diagnostics, for the debug log and its copies: fn(detailed) returns a list of
---- lines, what its own diagnostics command says, and with `detailed` what an AI agent reading the
---- log needs besides.
+--- Public. An addon's diagnostics, for the debug log and its copies: fn(detailed) returns a list
+--- of lines, what its own diagnostics command says, and with `detailed` what an AI agent reading
+--- the log needs besides.
+---@param name string
+---@param fn fun(detailed: boolean): string[]
 function Spoken:AddDiagnostics(name, fn)
+    Require(type(name) == "string" and type(fn) == "function", "AddDiagnostics needs a name and a function")
     Developer:AddDiagnostics(name, fn)
 end
 

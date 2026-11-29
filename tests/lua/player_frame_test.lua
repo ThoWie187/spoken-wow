@@ -114,7 +114,7 @@ ExpectOf("...and pointing at it shows the whole of it", function()
 end, "true " .. long)
 env.SoundQueue:RemoveAllSoundsFromQueue()
 Row("Gryan Stoutmantle", "Wolves Across the Border")
-ExpectOf("...which a line's name in full does not need", function() return F.frame.container.labelHover:IsShown() end, false)
+ExpectOf("...which a line's name in full does not need", function() return F.frame.container.labelHover:IsShown() end, true)
 env.SoundQueue:RemoveAllSoundsFromQueue()
 Row(string.rep("W", math.floor((room - 27) / 7)), long)
 ExpectOf("...not drawn at all where only a fragment of it would fit", function()
@@ -343,15 +343,15 @@ places:Enqueue(H.Clip({ present = { header = "h", label = "l", bullet = "b", por
 Expect("two actions make two buttons", #F.frame.actions.buttons, 2)
 Expect("...each its round icon", F.frame.actions.buttons[1].glyph:GetTexture() .. "|"
     .. F.frame.actions.buttons[2].glyph:GetTexture(), "Read|Report")
-ExpectOf("...in the header's controls after Stop and Skip", function()
-    return #F.row == 4 and F.row[1] == F.play and F.row[2] == F.skip
-        and F.row[3] == F.frame.actions.buttons[1] and F.row[4]:GetParent() == F.controls
+ExpectOf("...in the header's controls after Previous, Stop, Skip and Eject", function()
+    return #F.row == 6 and F.row[1] == F.previous and F.row[2] == F.play and F.row[3] == F.skip
+        and F.row[4] == F.eject and F.row[5] == F.frame.actions.buttons[1] and F.row[6]:GetParent() == F.controls
 end, true)
 F.frame.actions.buttons[1]:Click()
 Expect("clicking passes the clip", clicked ~= nil and clicked:sub(1, 5), "read:")
 env.SoundQueue:RemoveAllSoundsFromQueue()
 quests:Enqueue(H.Clip({ present = { header = "h", label = "l", bullet = "b", portrait = { kind = "none" } } }))
-ExpectOf("no actions, Stop and Skip alone", function() return #F.frame.actions.buttons .. " " .. #F.row end, "0 2")
+ExpectOf("no actions, Previous, Stop, Skip and Eject alone", function() return #F.frame.actions.buttons .. " " .. #F.row end, "0 4")
 
 ---------------------------------------------------------------- the Talking Head's layout
 -- The window is the game's Talking Head frame as TalkingHeadUI.xml lays it out: 570 by 155, the
@@ -390,10 +390,11 @@ end, "3 false")
 ExpectOf("...above the progress line", function()
     return WordsTop() + 3 * 20 <= column:GetHeight() - F.progress.height
 end, true)
-ExpectOf("the round controls 10 inside the box's shadow at the top and the right, Stop or Replay then Skip", function()
+ExpectOf("the round controls 10 inside the box's shadow at the top and the right, Previous, Stop or Replay, Skip then Eject", function()
     local anchor = F.controls.anchor
     return anchor.point .. " " .. tostring(anchor.relativeTo == F.frame) .. " " .. anchor.x .. " " .. anchor.y
-        .. " " .. tostring(F.row[1] == F.play and F.row[2] == F.skip) .. " " .. F.play.state
+        .. " " .. tostring(F.row[1] == F.previous and F.row[2] == F.play and F.row[3] == F.skip
+            and F.row[4] == F.eject) .. " " .. F.play.state
 end, "TOPRIGHT true -22 -25 true stop")
 ExpectOf("...Skip in the subtitle's art", function() return F.skip.bar ~= nil end, true)
 ExpectOf("the progress line along the column's foot, as wide as the words", function()
@@ -502,9 +503,16 @@ local menu = env.Minimap:BuildMenu()
 local labels = {}
 for _, entry in ipairs(menu) do table.insert(labels, entry.text) end
 Expect("the menu is the player's entries then each source's in order", table.concat(labels, "|"),
-    "Stop or Replay|Skip Line|Stop All|Settings|Quest settings|Open lore window")
+    "Stop or Replay|Previous Line|Next Line|Stop All|Settings|Quest settings|Open lore window")
+local ids = {}
+for _, entry in ipairs(menu) do table.insert(ids, entry.id) end
+Expect("the player's menu IDs use standard media terms", table.concat(ids, "|"),
+    "PlayPause|SkipBackward|SkipForward|Eject|Settings|opts|lore")
+Expect("old Previous IDs still resolve for saved minimap assignments",
+    env.Minimap:FindEntry("Previous").id .. "|" .. env.Minimap:FindEntry("Skip").id
+        .. "|" .. env.Minimap:FindEntry("Stop").id, "SkipBackward|SkipForward|Eject")
 env.Minimap:RemoveEntry("places", "lore")
-Expect("RemoveEntry", getn(env.Minimap:BuildMenu()), 5)
+Expect("RemoveEntry", getn(env.Minimap:BuildMenu()), 6)
 
 -- A click on the icon opens the settings at once; the menu is a right-click away.
 local openSettings, settingsOpened = env.Options.Open, false
@@ -529,7 +537,7 @@ end
 -- A rule before each addon's heading. Without one the headings are the only thing
 -- separating the groups, and a heading reads as a row of the group above it.
 Expect("...listing the player's entries, then each source's under its name, ruled apart",
-    table.concat(shown, "|"), "Stop or Replay|Skip Line|Stop All|Settings|---|[Quests]|Quest settings")
+    table.concat(shown, "|"), "Stop or Replay|Previous Line|Next Line|Stop All|Settings|---|[Quests]|Quest settings")
 Expect("...anchored to the button", stub.openDropDown.dropdownAnchor, mmButton)
 
 -- The menu opens under the cursor, which is still on the button, so the button's tooltip
@@ -838,8 +846,8 @@ Expect("the action is a button", corner ~= nil, true)
 Expect("...showing its icon, not a word, in the player's round button", corner.glyph:GetTexture(), ICON)
 Expect("...the ring round it, as the subtitle's controls have", corner.ring ~= nil, true)
 Expect("...with no label", corner:GetText() or "", "")
-ExpectOf("...in the header after Skip, as the DialogueUI window shows it", function()
-    return corner:GetParent() == env.PlayerFrame.controls and env.PlayerFrame.row[3] == corner
+ExpectOf("...in the header after Eject, as the DialogueUI window shows it", function()
+    return corner:GetParent() == env.PlayerFrame.controls and env.PlayerFrame.row[5] == corner
 end, true)
 -- Sized to be aimed at. Pinned as a floor rather than a number, so it can be tuned but
 -- cannot drift back to something you have to hunt for.
@@ -1185,6 +1193,141 @@ end, 0)
 env.SoundQueue:RemoveAllSoundsFromQueue()
 env.Addon:SetPlayerStyle("classic")
 _G.IsShiftKeyDown = hadShift
+
+do
+    env, quests, places = Boot()
+    F = env.PlayerFrame
+    local eject = F.eject
+    Expect("the player has an eject button after Skip", F.buttons[4], eject)
+    Expect("eject draws its own glyph", eject.glyph:GetTexture(), [[Interface\AddOns\Spoken\Textures\GlyphEject]])
+    Expect("...with no separate bar", eject.bar, nil)
+    eject.scripts.OnEnter(eject)
+    Expect("eject explains the Eject action", GameTooltip.lines[1], env.L.BIND_EJECT)
+    for _, style in ipairs({ "classic", "minimal", "subtitle" }) do
+        env.Addon:SetPlayerStyle(style)
+        F:RefreshConfig()
+        local view = style == "classic" and F or style == "minimal" and env.MinimalPlayer or env.Subtitle
+        local controls = view.buttons or { view.pause, view.previous, view.skip, view.eject }
+        quests:Enqueue(H.Clip({ present = { transcript = "A single narrated quest line." } }))
+        stub.Advance(0.1)
+        if style == "subtitle" then
+            Expect("subtitle puts Stop after Previous Line", view.pause.anchor.x > view.previous.anchor.x, true)
+            Expect("subtitle puts Next Line after Stop", view.skip.anchor.x > view.pause.anchor.x, true)
+            Expect("subtitle puts Stop All after Next Line", view.eject.anchor.x > view.skip.anchor.x, true)
+        end
+        env.Actions.SetPausable(controls)
+        Expect(style .. " disables Next Line without a next line", view.skip:IsEnabled(), false)
+        Expect(style .. " greys Next Line without a next line", view.skip:GetAlpha(), .4)
+        Expect(style .. " keeps Eject enabled for the current line", view.eject:IsEnabled(), true)
+        view.eject:Click()
+        Expect(style .. " Eject ends the only queued line", Spoken:GetQueueSize(), 0)
+        local stopped = 0
+        local function OnStop() stopped = stopped + 1 end
+        quests:Enqueue(H.Clip({ stopCallback = OnStop, present = { transcript = "A narrated quest line." } }))
+        places:Enqueue(H.Clip({ stopCallback = OnStop, present = { transcript = "A narrated place line." } }))
+        stub.Advance(0.1)
+        Spoken:Pause()
+        Expect(style .. " enables eject for a stopped queue", view.eject:IsEnabled(), true)
+        view.eject:Click()
+        Expect(style .. " eject clears every source's queued lines", Spoken:GetQueueSize(), 0)
+        Expect(style .. " eject stops both lines through the normal callbacks", stopped, 2)
+        Expect(style .. " eject clears the paused flag like the minimap Eject", Spoken:IsPaused(), false)
+        env.Actions.SetPausable({ view.eject })
+        Expect(style .. " disables eject with no queue", view.eject:IsEnabled(), false)
+    end
+end
+
+---------------------------------------------------------------- Pause, where a line is kept as pieces
+-- Twelve sentences of a few seconds each, a piece to each sentence: more lines than the
+-- window's captions show at once.
+local function Kept(pieces)
+    local said = {}
+    for n = 1, 12 do said[n] = "Sentence number " .. n .. " has a few more words in it." end
+    return H.Clip({ pieces = pieces, length = 36, present = { header = "Grull", transcript = table.concat(said, " "),
+        portrait = { kind = "none" } } })
+end
+env, quests, places = Boot(); F = env.PlayerFrame
+quests:Enqueue(Kept(nil))
+ExpectOf("a line kept whole: Stop follows Skip Backward, and no Pause", function()
+    return tostring(F.row[1] == F.previous and F.row[2] == F.play) .. " " .. tostring(F.pauseButton:IsShown()) end, "true false")
+env.SoundQueue:RemoveAllSoundsFromQueue()
+quests:Enqueue(Kept("3 3 3 3 3 3 3 3 3 3 3 3"))
+ExpectOf("a line kept as pieces: Pause just before Stop", function()
+    return tostring(F.row[2] == F.pauseButton) .. " " .. tostring(F.row[3] == F.play) .. " "
+        .. tostring(F.pauseButton:IsShown()) end, "true true true")
+stub.Advance(31)
+env.SoundQueue:TogglePauseQueue()
+ExpectOf("...paused, the window says Paused", function() return F.tail.stopped:GetText() end,
+    "· (" .. env.L.SUBTITLE_PAUSED .. ")")
+env.SoundQueue:TogglePauseQueue()
+Expect("...and Play starts the sentence it was paused in", world.played[#world.played],
+    F:Current().path:gsub("%.ogg$", "") .. "\\11.ogg")
+env.SoundQueue:StopQueue()
+ExpectOf("stopped, it says Stopped", function() return F.tail.stopped:GetText() end, "· (" .. env.L.SUBTITLE_STOPPED .. ")")
+-- Following the voice, the captions show the lines up to the eleventh sentence; one sentence to a line.
+local T = env.Transcript
+local top = T.topTarget
+Expect("...the captions following the voice down the line", top > 1 and top < 11, true)
+env.SoundQueue:TogglePauseQueue()
+Expect("...and Play goes back to the first sentence the captions show", world.played[#world.played],
+    F:Current().path:gsub("%.ogg$", "") .. string.format("\\%02d.ogg", top))
+-- Scrolled back up a page, by the wheel.
+T:TurnPage(1)
+Expect("...scrolled up", T.topTarget < top, true)
+top = T.topTarget
+env.SoundQueue:StopQueue()
+env.SoundQueue:TogglePauseQueue()
+Expect("...or, scrolled, the first sentence of the passage scrolled to", world.played[#world.played],
+    F:Current().path:gsub("%.ogg$", "") .. string.format("\\%02d.ogg", top))
+-- A paragraph's gap at the top, as DialogueUI's style puts between paragraphs: a row of no words.
+T.manualScroll = true
+top = T.topTarget
+table.insert(T.lines, top, {})
+env.SoundQueue:StopQueue()
+env.SoundQueue:TogglePauseQueue()
+Expect("...past a paragraph's empty row at the top", world.played[#world.played],
+    F:Current().path:gsub("%.ogg$", "") .. string.format("\\%02d.ogg", top))
+table.remove(T.lines, top)
+-- Nothing but empty rows from the top down: no text on screen, so Stop backs up as far as Pause.
+local lines, speaking = T.lines, nil
+T.lines = {}
+for i = 1, top do T.lines[i] = {} end
+env.SoundQueue:TogglePauseQueue()
+speaking = F:Current().piece
+local stopped = pcall(env.SoundQueue.StopQueue, env.SoundQueue)
+env.SoundQueue:TogglePauseQueue()
+Expect("...and with only empty rows on screen, the sentence it was in", tostring(stopped) .. " " .. world.played[#world.played],
+    "true " .. F:Current().path:gsub("%.ogg$", "") .. string.format("\\%02d.ogg", speaking))
+T.lines = lines
+env.SoundQueue:RemoveAllSoundsFromQueue()
+
+-- A join a frame hitch made late holds the voice back; the captions wait as long, or their words
+-- and the subtitle's pages run ahead of it for the rest of the line.
+local late = Kept("2 3 1.5")
+quests:Enqueue(late)
+stub.Advance(2.8, 2.8)
+Expect("a join a hitch made late: the captions wait as long as the voice",
+    string.format("%.3f %.3f", T:AudioElapsed(), env.SoundQueue:VoiceElapsed(late)), "2.000 2.000")
+stub.Advance(1.0)
+Expect("...and keep pace after", string.format("%.3f", T:AudioElapsed()), "3.000")
+env.SoundQueue:RemoveAllSoundsFromQueue()
+
+env.Addon:SetPlayerStyle("subtitle")
+local S = env.Subtitle
+quests:Enqueue(Kept(nil))
+stub.Advance(0.1)
+S:UpdateControls()
+ExpectOf("the subtitles: no Pause for a line kept whole", function()
+    return tostring(S.pauseButton:IsShown()) end, "false")
+env.SoundQueue:RemoveAllSoundsFromQueue()
+quests:Enqueue(Kept("3 3 3 3 3 3 3 3 3 3 3 3"))
+stub.Advance(0.1)
+S:UpdateControls()
+ExpectOf("...and for a line kept as pieces, Pause between Skip Backward and Stop", function()
+    return tostring(S.pauseButton:IsShown()) .. " " .. tostring(S.previous.anchor.x < S.pauseButton.anchor.x)
+        .. " " .. tostring(S.pauseButton.anchor.x < S.pause.anchor.x) end, "true true true")
+env.SoundQueue:RemoveAllSoundsFromQueue()
+env.Addon:SetPlayerStyle("classic")
 
 if Failures() > 0 then print(string.format("\n%d failure(s)", Failures())); os.exit(1) end
 print("\nAll player frame tests passed")

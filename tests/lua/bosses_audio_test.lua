@@ -54,6 +54,11 @@ Expect("...not as words alone", clip.textOnly, nil)
 Expect("...with the recording's word timings", clip.present.timings, "0 1 2")
 Expect("...and the part counts the pack", table.concat(Bosses:PackNames(), ","), "SpokenBossesAudio")
 
+local ogg = Pack("SpokenBossesAudio", "enUS", 128)
+ogg.format = "ogg"
+clip = Setup("enUS", "auto", "enUS", { SpokenBossesAudio = ogg })
+Expect("an Ogg pack: the clip is its Ogg", clip.path, "Interface\\AddOns\\SpokenBossesAudio\\Sounds\\36\\edwin-vancleef.ogg")
+
 clip = Setup("enUS", "auto", "enUS", { SpokenBossesAudio = Pack("SpokenBossesAudio", "enUS", 128, { [36] = {} }) })
 Expect("a pack without the boss: text only", tostring(clip.path) .. "|" .. tostring(clip.textOnly), "nil|true")
 
@@ -217,6 +222,22 @@ do
     language.Voices = nil
     stub.ResetAddOns()
     _G.SpokenEnv.Languages:Reset()
+end
+
+-- A recording kept as sentence pieces.
+do
+    local SPLIT = { file = "36\\edwin-vancleef", len = 41.2, times = "0 1 2", pieces = "20 21.5" }
+    local SPLIT_BOSSES = { [36] = { ["edwin vancleef"] = SPLIT } }
+    local clip = Setup("enUS", "auto", "enUS", { SpokenBossesAudio = Pack("SpokenBossesAudio", "enUS", 128, SPLIT_BOSSES) })
+    Expect("a recording kept as sentence pieces: the clip carries them", clip.pieces, "20 21.5")
+    Expect("...a recording kept whole carries none",
+        Setup("enUS", "auto", "enUS", { SpokenBossesAudio = Pack("SpokenBossesAudio", "enUS", 128) }).pieces, nil)
+    Setup("enUS", "auto", "enUS", { SpokenBossesAudio = Pack("SpokenBossesAudio", "enUS", 128, SPLIT_BOSSES) })
+    stub.ResetSound()
+    Bosses:PlayStory(36, "edwin vancleef")
+    Expect("...and plays from its first piece", stub.world.played[1],
+        "Interface\\AddOns\\SpokenBossesAudio\\Sounds\\36\\edwin-vancleef\\01.mp3")
+    _G.Spoken:StopAll()
 end
 
 stub.SetLocale("enUS")

@@ -321,6 +321,8 @@ function Layout:AddRow(height, control, regions, place)
         AddItem(self, row)
     end
     control.layoutRow = row
+    -- A Keep shown only `when` shows each row filled in at it only then.
+    if self.filling and self.filling.when then self:ShowWhen(control, self.filling.when) end
     self.dirty = true
     return row
 end
@@ -660,9 +662,9 @@ end
 
 --- A place on the page for sections added later, by another addon after the page was built:
 --- Fill puts them there, in the order they come, inside the group this stands in.
-function Layout:Keep()
+function Layout:Keep(when)
     self:Columns(nil)
-    local keep = { kind = "keep", group = self.group, x = self.x }
+    local keep = { kind = "keep", group = self.group, x = self.x, when = when }
     table.insert(self.items, keep)
     self.current = nil
     return keep
@@ -703,6 +705,94 @@ end
 local function PlaceBand(layout, hit, top)
     hit:SetWidth(layout:Width())
     Put(hit, layout.parent, layout.left, top)
+end
+
+-- The game refuses an addon's SmartNavigation calls while combat holds addons back
+-- (SecureHelper.lua), showing its "action blocked" error once for each.
+local function CombatRestricted()
+    return C_RestrictedActions and C_RestrictedActions.IsAddOnRestrictionActive and Enum
+        and Enum.AddOnRestrictionType
+        and C_RestrictedActions.IsAddOnRestrictionActive(Enum.AddOnRestrictionType.Combat) or false
+end
+Layout.CombatRestricted = CombatRestricted
+
+--- Put the controller UI's cursor on `button` when `frame` next has the controller.
+local function Target(frame, button)
+    if button and SmartNavigation and SmartNavigation.SetTargetButtonForFrame and not CombatRestricted() then
+        SmartNavigation:SetTargetButtonForFrame(frame, button)
+    end
+end
+Layout.Target = Target
+
+-- What combat refused, run once it ends. A page is built once, so a row skipped in combat
+-- would keep the game's stops for the session.
+local afterCombat, afterCombatFrame = {}, nil
+
+local function AfterCombat(run)
+    if not afterCombatFrame then
+        afterCombatFrame = CreateFrame("Frame")
+        afterCombatFrame:SetScript("OnEvent", function(self)
+            self:UnregisterEvent("PLAYER_REGEN_ENABLED")
+            local waiting = afterCombat
+            afterCombat = {}
+            for _, each in ipairs(waiting) do each() end
+        end)
+    end
+    table.insert(afterCombat, run)
+    afterCombatFrame:RegisterEvent("PLAYER_REGEN_ENABLED")
+end
+Layout.AfterCombat = AfterCombat
+
+-- Run `set` on the controller UI's cursor now, or once combat ends.
+local function Navigate(set)
+    if not (SmartNavigation_MarkFrameIgnored and SMART_NAV_INPUT_DIRECTION and CreateAnchor) then return end
+    if CombatRestricted() then
+        AfterCombat(function() Navigate(set) end)
+        return
+    end
+    set()
+end
+
+local function NoStop(frame)
+    Navigate(function() SmartNavigation_MarkFrameIgnored(frame) end)
+end
+Layout.NoStop = NoStop
+
+-- Where the cursor counts a stop and draws itself: just left of `at`. It goes up or down only to
+-- a stop within 45 degrees of straight, nearest first, counting each where its anchor points
+-- (SmartNavigation.lua, GetButtonInfoInDirection). So every stop in a page's column is counted
+-- by the column's left, its label's or its own, or the rows and the buttons under them are two
+-- columns and up and down skip between them.
+local function CountAt(frame, at)
+    SmartNavigation_SetCustomCursorAnchorPointForFrame(frame, CreateAnchor("RIGHT", at, "LEFT", -7))
+end
+
+-- A stop in the page's column with no label, a button or a link: counted at its own left.
+local function ColumnStop(frame)
+    frame.layoutStop = true
+    Navigate(function() CountAt(frame, frame) end)
+end
+
+-- Make a row one stop for the controller UI's cursor, as the game's own settings rows are
+-- (Blizzard_SettingControls.lua): its band, with the cursor just left of its label, and nothing
+-- on the frames in `controls`. `step(forward)` is what left and right do, and the cursor stays;
+-- a row with none keeps right from leaving it, as the game's checkbox does. `open` is what A
+-- does, for a band whose click does nothing. The game reads a function override inside a secure
+-- call and only while combat does not hold addons back (SmartNavigation.lua,
+-- HandleNavigationInput).
+local function OneStop(hit, controls, caption, step, open)
+    Navigate(function()
+        local dir = SMART_NAV_INPUT_DIRECTION
+        for _, frame in ipairs(controls) do SmartNavigation_MarkFrameIgnored(frame) end
+        CountAt(hit, caption)
+        if step then
+            SmartNavigation_AddJumpNavigationOverride(hit, dir.LEFT, function() step(false); return true end)
+            SmartNavigation_AddJumpNavigationOverride(hit, dir.RIGHT, function() step(true); return true end)
+        else
+            SmartNavigation_AddIgnoreInputNavigationOverride(hit, dir.RIGHT)
+        end
+        if open then hit.OnSmartNavClick = open end
+    end)
 end
 
 -- A checkbox: the game's settings checkbox (SettingsCheckboxTemplate), 30 by 29 -- the minimal
@@ -909,6 +999,138 @@ function Layout:Highlight(row)
     glow:Show()
 end
 
+-- Under the controller UI an addon showing a StaticPopup taints the game's gamepad popup
+-- handling: once the popup closes, the d-pad no longer moves on the settings page. There the
+-- question goes to a dialog of Spoken's own instead.
+local function GamepadUI()
+    if InputUtil and InputUtil.IsGamepadUIEnabled then return InputUtil.IsGamepadUIEnabled() and true or false end
+    return GetCVar and GetCVar("InputDeviceInterfaceStyle") == "1" or false
+end
+--- Whether Forever's controller UI is on: the one check Spoken and its modules share.
+Layout.IsGamepadUI = GamepadUI
+
+--- Let the controller drive `frame` while it is shown, with B pressing `close`. The controller
+--- moves only between windows the frame controls manager knows of, so the frame registers as a
+--- popup, as Blizzard's own (GuildInviteFrame, ReadyCheck) do: focus moves to it on show and back
+--- to the window under it on hide. The manager refuses addons in combat: a frame closed then is
+--- handed back once combat ends, or the manager keeps it listed as shown and does not move the
+--- focus to it when it opens again.
+local function Manager()
+    return GamepadUI() and GamepadMode and GamepadMode.FrameControlsManager or nil
+end
+
+local function HandBack(frame)
+    local manager = Manager()
+    if not manager then frame.followed = nil; return end
+    if CombatRestricted() then
+        AfterCombat(function()
+            if frame.followed and not frame:IsShown() then HandBack(frame) end
+        end)
+        return
+    end
+    frame.followed = nil
+    manager:HandlePopupHide(frame)
+end
+
+function Layout.FollowController(frame, close)
+    frame.CloseButton = close
+    frame:HookScript("OnShow", function(self)
+        if self.followed then return end
+        local manager = Manager()
+        if manager and not CombatRestricted() then
+            self.followed = true
+            manager:HandlePopupShown(self)
+        end
+    end)
+    frame:HookScript("OnHide", function(self)
+        if self.followed then HandBack(self) end
+    end)
+end
+
+local prompt
+
+local function BuildPrompt()
+    -- Drawn as the game's own popup is (GameDialogBaseMixin:OnLoad, StaticPopupTemplate): the
+    -- dark dialog background under the diamond-cornered border, a tooltip-edged box to type in,
+    -- and the controller's glyphs on the buttons.
+    local frame = CreateFrame("Frame", "SpokenLayoutPrompt", UIParent)
+    frame:SetSize(320, 110)
+    frame:SetPoint("TOP", UIParent, "TOP", 0, -135)
+    frame:SetFrameStrata("FULLSCREEN_DIALOG")
+    frame:SetToplevel(true)
+    frame:EnableMouse(true)
+    local back = frame:CreateTexture(nil, "BACKGROUND", nil, -7)
+    back:SetAtlas("UI-DialogBox-Background-Dark")
+    back:SetPoint("TOPLEFT", 7, -7)
+    back:SetPoint("BOTTOMRIGHT", -7, 7)
+    local border = frame:CreateTexture(nil, "BACKGROUND", nil, -4)
+    border:SetAtlas("UI-DiamondDialogBox-Border")
+    border:SetAllPoints(frame)
+    frame:Hide()
+    if UISpecialFrames then table.insert(UISpecialFrames, "SpokenLayoutPrompt") end
+
+    local text = frame:CreateFontString(nil, "ARTWORK", "GameFontHighlight")
+    text:SetPoint("TOP", frame, "TOP", 0, -18)
+    text:SetWidth(290)
+
+    local input = CreateFrame("EditBox", nil, frame, "TooltipBackdropTemplate")
+    input:SetFontObject(ChatFontNormal)
+    input:SetTextInsets(6, 6, 0, 0)
+    input:SetSize(150, 24)
+    input:SetPoint("TOP", text, "BOTTOM", 0, -10)
+    input:SetAutoFocus(false)
+
+    local accept = CreateFrame("Button", nil, frame, "UIPanelButtonTemplate")
+    accept:SetSize(128, 21)
+    accept:SetPoint("BOTTOMRIGHT", frame, "BOTTOM", -6, 16)
+    local cancel = CreateFrame("Button", nil, frame, "UIPanelButtonTemplate")
+    cancel:SetSize(128, 21)
+    cancel:SetPoint("BOTTOMLEFT", frame, "BOTTOM", 6, 16)
+    Layout.FollowController(frame, cancel)
+    -- A presses whichever button the cursor is on, and it starts on Accept unless there is a
+    -- name to type first; B always cancels.
+    local glyph
+    if GamepadMode and GamepadMode.AddGamepadIconToButton then
+        glyph = GamepadMode.AddGamepadIconToButton(accept, GAMEPAD_FACE_BOTTOM)
+        GamepadMode.AddGamepadIconToButton(cancel, GAMEPAD_FACE_RIGHT)
+    end
+
+    prompt = { frame = frame, text = text, input = input, accept = accept, cancel = cancel, glyph = glyph }
+    accept:SetScript("OnClick", function()
+        local run, typed = prompt.run, prompt.asking and input:GetText() or nil
+        frame:Hide()
+        if run then run(typed) end
+    end)
+    cancel:SetScript("OnClick", function() frame:Hide() end)
+    input:SetScript("OnEnterPressed", function() accept:Click() end)
+    input:SetScript("OnEscapePressed", function() frame:Hide() end)
+    frame:HookScript("OnHide", function() prompt.run = nil end)
+end
+
+local function ShowPrompt(question, acceptLabel, cancelLabel, run, asking)
+    if not prompt then BuildPrompt() end
+    prompt.text:SetText(question)
+    prompt.accept:SetText(acceptLabel)
+    prompt.cancel:SetText(cancelLabel)
+    prompt.asking = asking
+    prompt.input:SetText("")
+    prompt.input:SetShown(asking)
+    if prompt.glyph then prompt.glyph:SetShown(not asking) end
+    prompt.frame:SetHeight((prompt.text.GetStringHeight and prompt.text:GetStringHeight() or 14)
+        + (asking and 92 or 60))
+    prompt.run = run
+    prompt.frame:Show()
+end
+
+--- Ask for a line of text: under the controller UI only, in Spoken's own dialog, where it runs
+--- `accept(text)` on the first button and returns true. Elsewhere it returns false and the
+--- caller asks as before.
+function Layout.Ask(question, acceptLabel, cancelLabel, accept)
+    if not GamepadUI() then return false end
+    ShowPrompt(question, acceptLabel, cancelLabel, accept, true)
+    return true
+end
+
 -- One popup each for every panel that loads this file, so the names are the file's own.
 -- The callback lives here rather than on the dialog: how a dialog hands its data back to
 -- OnAccept differs across the clients this file loads on.
@@ -916,6 +1138,10 @@ local pendingAccept
 
 --- Ask before doing something that cannot be undone. `accept` runs on the first button.
 function Layout.Confirm(question, acceptLabel, cancelLabel, accept)
+    if GamepadUI() then
+        ShowPrompt(question, acceptLabel, cancelLabel, accept, false)
+        return
+    end
     if not (StaticPopupDialogs and StaticPopup_Show) then
         accept()
         return
@@ -1000,6 +1226,7 @@ function Layout:Checkbox(label, tooltip, read, write, apply)
         if box:IsEnabled() and box.Click then box:Click() end
     end)
     hit.layoutControl, box.layoutHit = box, hit
+    OneStop(hit, { box }, box.text)
     Tooltip(box, label, tooltip)
     Tooltip(hit, label, tooltip)
     self:Index(box, label, tooltip)
@@ -1088,6 +1315,12 @@ function Layout:Slider(label, minValue, maxValue, step, read, write, apply, show
     frame.layoutSetEnabled = setEnabled
     frame.layoutLabel, frame.layoutValue = caption, value
     hit.layoutControl, frame.layoutHit, slider.layoutHit = frame, hit, hit
+    OneStop(hit, { frame }, caption, function(forward)
+        if slider.IsEnabled and not slider:IsEnabled() then return end
+        local current = slider:GetValue() + (forward and step or -step)
+        slider:SetValue(math.max(minValue, math.min(maxValue, current)))
+        Sound(ON)
+    end)
     Tooltip(hit, label, tooltip)
     Tooltip(frame, label, tooltip)
     Tooltip(slider, label, tooltip)
@@ -1145,6 +1378,7 @@ function Layout:Cycle(label, tooltip, values, read, write, apply, describe)
     end)
     Script(button, "OnShow", Sync)
     button.layoutSync = Sync
+    ColumnStop(button)
     Tooltip(button, nil, tooltip)
     self:Index(button, label, tooltip)
     Sync()
@@ -1204,6 +1438,135 @@ local function FaceInfo(info, face)
     if face then info.fontObject = FaceObject(face) end
 end
 
+local MENU_ROW, MENU_MIN_WIDTH, MENU_INSET, MENU_BG = 20, 120, 8, 10
+local ownMenu
+
+local function BuildMenu()
+    local frame = CreateFrame("Frame", "SpokenLayoutMenu", UIParent)
+    frame:SetFrameStrata("FULLSCREEN_DIALOG")
+    frame:SetToplevel(true)
+    frame:EnableMouse(true)
+    frame:SetClampedToScreen(true)
+    local back = AtlasTexture(frame, "BACKGROUND", "common-dropdown-bg", false)
+    if back then
+        back:SetAlpha(0.925)
+    else
+        back = Flat(frame, "BACKGROUND", 0, 0, 0, 0.85)
+    end
+    back:SetPoint("TOPLEFT", -MENU_BG, 3)
+    back:SetPoint("BOTTOMRIGHT", MENU_BG, -3)
+    frame.rows = {}
+    frame:Hide()
+    if UISpecialFrames then table.insert(UISpecialFrames, "SpokenLayoutMenu") end
+    Layout.FollowController(frame)
+    -- B, as the game's own menus take it (FrameControlsManager's MenuProxy.OnShow).
+    frame.SmartNavigationCloseHandler = function()
+        frame:Hide()
+        return true
+    end
+    -- The cursor starts on the chosen entry, as in the game's dropdowns.
+    frame.FocusGamepad = function(self) Target(self, self.start) end
+    -- A click anywhere else closes it, as it closes the game's menus. The anchor's own click
+    -- toggles it, so that one is left to the anchor.
+    frame:HookScript("OnShow", function(self) self:RegisterEvent("GLOBAL_MOUSE_DOWN") end)
+    frame:HookScript("OnHide", function(self)
+        self:UnregisterEvent("GLOBAL_MOUSE_DOWN")
+        self.anchor = nil
+    end)
+    frame:SetScript("OnEvent", function(self, _, mouseButton)
+        if mouseButton ~= "LeftButton" and mouseButton ~= "RightButton" then return end
+        if not (self:IsMouseOver() or (self.anchor and self.anchor:IsMouseOver())) then self:Hide() end
+    end)
+    ownMenu = frame
+    return frame
+end
+
+local function MenuRow(frame, index)
+    local row = frame.rows[index]
+    if row then return row end
+    row = CreateFrame("Button", nil, frame)
+    row:SetHeight(MENU_ROW)
+    row:SetHighlightTexture([[Interface\QuestFrame\UI-QuestTitleHighlight]], "ADD")
+    row.tick = AtlasTexture(row, "ARTWORK", "common-dropdown-icon-radialtick-yellow", true)
+    if not row.tick then
+        row.tick = row:CreateTexture(nil, "ARTWORK")
+        row.tick:SetTexture([[Interface\Buttons\UI-CheckBox-Check]])
+        row.tick:SetSize(16, 16)
+    end
+    row.tick:SetPoint("LEFT", row, "LEFT", 0, 0)
+    row.label = row:CreateFontString(nil, "ARTWORK", "GameFontHighlight")
+    row.label:SetJustifyH("LEFT")
+    row.label:SetPoint("LEFT", row, "LEFT", 20, 0)
+    row:SetScript("OnClick", function(self)
+        Sound(CLICK)
+        frame:Hide()
+        self.entry.func()
+    end)
+    frame.rows[index] = row
+    return row
+end
+
+--- Open a menu of `entries()` under `anchor`, or close it when it is already open there. With the
+--- mouse UI it is the game's menu, opened by `gameMenu()`. Under the controller UI the game's menus
+--- join the frame controls manager, and one an addon opens taints it: once it closes, the game
+--- blocks the controller's interact target until a /reload. There it is Spoken's own. An entry is
+--- `{ text, func, checked = function or nil, font = file or nil }`.
+function Layout.OpenMenu(anchor, entries, gameMenu)
+    if not GamepadUI() then
+        gameMenu()
+        return
+    end
+    local frame = ownMenu or BuildMenu()
+    if frame:IsShown() then
+        local same = frame.anchor == anchor
+        frame:Hide()
+        if same then return end
+    end
+    local list = entries()
+    local y, widest = -MENU_INSET, MENU_MIN_WIDTH
+    frame.start = nil
+    for i, entry in ipairs(list) do
+        local row = MenuRow(frame, i)
+        row.entry = entry
+        row.label:SetText(entry.text)
+        Refont(row.label, entry.font)
+        local on = entry.checked and entry.checked() and true or false
+        row.tick:SetShown(on)
+        if on or not frame.start then frame.start = row end
+        row:ClearAllPoints()
+        row:SetPoint("TOPLEFT", frame, "TOPLEFT", MENU_INSET, y)
+        row:SetPoint("TOPRIGHT", frame, "TOPRIGHT", -MENU_INSET, y)
+        row:Show()
+        local width = 20 + (row.label:GetStringWidth() or 0) + 20
+        if width > widest then widest = width end
+        y = y - MENU_ROW
+    end
+    for i = #list + 1, #frame.rows do frame.rows[i]:Hide() end
+    frame:SetSize(widest + MENU_INSET * 2, -y + MENU_INSET)
+    frame:ClearAllPoints()
+    frame:SetPoint("TOPLEFT", anchor, "BOTTOMLEFT", 0, -2)
+    frame.anchor = anchor
+    frame:Show()
+end
+
+-- Shown under UIParent, the menu would outlive a page closed by a keybind or a loading screen and
+-- keep the controller there.
+local function CloseMenuWith(anchor)
+    anchor:HookScript("OnHide", function(self)
+        if ownMenu and ownMenu.anchor == self then ownMenu:Hide() end
+    end)
+end
+
+-- `values` as Layout.OpenMenu's entries, each running `pick(value)`; ticked where `isChosen(value)`.
+local function MenuEntries(values, describe, fontOf, pick, isChosen)
+    local entries = {}
+    for _, value in ipairs(values) do
+        table.insert(entries, { text = describe(value), func = function() pick(value) end,
+            checked = isChosen and function() return isChosen(value) end, font = fontOf and fontOf(value) })
+    end
+    return entries
+end
+
 --- A dropdown: the game's settings dropdown, with steppers either side (SettingsDropdownWithButtons
 --- Template, the dropdown 220 wide, 48 left of the row's middle), its list the game's own menu.
 --- The plain dropdown where the steppers are missing, the classic one where the menu is, and a
@@ -1221,7 +1584,7 @@ function Layout:Dropdown(label, tooltip, values, read, write, apply, describe, f
     local hit = Band(parent, ROW_HEIGHT)
     local caption = Caption(parent, label)
 
-    local control, dropdown, Sync, setEnabled, offset
+    local control, dropdown, Sync, setEnabled, offset, openList
     -- Tables by label, since a list built afresh hands back equal entries, not the same tables;
     -- anything else by value, so two entries with one label are told apart.
     local function Chosen(value, current)
@@ -1258,6 +1621,18 @@ function Layout:Dropdown(label, tooltip, values, read, write, apply, describe, f
         setEnabled = function(on)
             if control.SetEnabled then control:SetEnabled(on) else dropdown:SetEnabled(on) end
         end
+        local function Entries()
+            return MenuEntries(Resolve(values), describe, fontOf, Choose,
+                function(value) return Chosen(value, read()) end)
+        end
+        openList = function(gameMenu)
+            if dropdown:IsEnabled() then Layout.OpenMenu(dropdown, Entries, gameMenu) end
+        end
+        CloseMenuWith(dropdown)
+        local down = dropdown:GetScript("OnMouseDown")
+        Script(dropdown, "OnMouseDown", function(self, button)
+            openList(function() if down then down(self, button) end end)
+        end)
     else
         dropdowns = dropdowns + 1
         control = CreateFrame("Frame", "SpokenLayoutDropdown" .. dropdowns, parent, "UIDropDownMenuTemplate")
@@ -1295,6 +1670,18 @@ function Layout:Dropdown(label, tooltip, values, read, write, apply, describe, f
     control.layoutSetEnabled = setEnabled
     control.layoutLabel = caption
     hit.layoutControl, control.layoutHit = control, hit
+    -- The game's settings dropdown takes the same keys (SettingsDropdownControlMixin).
+    if dropdown then
+        OneStop(hit, { control }, caption, function(forward)
+            local arrow = forward and control.IncrementButton or control.DecrementButton
+            if arrow then arrow:Click() end
+        end, function()
+            openList(function()
+                dropdown:MouseDown()
+                dropdown:MouseUp()
+            end)
+        end)
+    end
     Tooltip(hit, label, tooltip)
     self:Index(control, label, tooltip)
     Sync()
@@ -1313,6 +1700,48 @@ end
 --- centred window too, where the title sits across the middle. Its text may change:
 --- Layout.FitButton sizes it again.
 local HEADING_LINE = 17      -- GameFontHighlightLarge's line
+
+-- A control's stop for the controller UI's cursor: its row's band, or the control where that is
+-- a button or a ColumnStop (a link, a status). Nil for a note or a control out of sight.
+local function StopOf(control)
+    local stop = control.layoutHit or control
+    if not (stop.IsVisible and stop:IsVisible()) then return nil end
+    local kind = stop.GetObjectType and stop:GetObjectType()
+    if stop == control.layoutHit or stop.layoutStop or kind == "Button" or kind == "CheckButton" then
+        return stop
+    end
+end
+
+local function RowStop(row)
+    if not (row.shown and row.control) then return nil end
+    return StopOf(row.control)
+end
+
+--- The page's first row on screen with a stop for the controller's cursor: a row in the page's
+--- column, not a button beside a section's title, and not one scrolled above the view.
+function Layout:FirstRow()
+    local view = self.parent.layoutScroller
+    local scrolled = view and view.frame:GetVerticalScroll() or 0
+    for _, entry in ipairs(self.entries) do
+        local frame = entry.frame
+        local stop = frame.layoutY and -frame.layoutY >= scrolled and StopOf(frame)
+        if stop then return stop end
+    end
+end
+
+-- Down from a button at the page's right, Defaults or a section's, is the first of `rows()` with
+-- a stop: the rows are counted by their labels at the left, too far aside for straight down.
+local function DownToFirstRow(button, rows)
+    Navigate(function()
+        SmartNavigation_AddJumpNavigationOverride(button, SMART_NAV_INPUT_DIRECTION.DOWN, function()
+            for _, row in ipairs(rows()) do
+                local stop = RowStop(row)
+                if stop then return stop end
+            end
+        end)
+    end)
+end
+
 function Layout:HeadingButton(label, onClick, tooltip)
     local section = self.current
     local parent, layout = self.parent, self
@@ -1337,6 +1766,7 @@ function Layout:HeadingButton(label, onClick, tooltip)
         button:Hide()
     end
     section.button = button
+    DownToFirstRow(button, function() return section.rows end)
     return button
 end
 
@@ -1354,6 +1784,7 @@ function Layout:Button(label, width, onClick, tooltip)
     button.layoutNatural = button:GetWidth()
     Script(button, "OnClick", onClick)
     Above(button, parent)
+    ColumnStop(button)
     Tooltip(button, label, tooltip)
     self:Index(button, label, tooltip)
     local section = self.current
@@ -1501,7 +1932,7 @@ function Layout:OrderedList(label, tooltip, read, write, choices, describe, font
     end
 
     local menu
-    local function OpenMenu()
+    local function OpenGameMenu()
         if MenuUtil and MenuUtil.CreateContextMenu then
             MenuUtil.CreateContextMenu(add, function(_, root)
                 for _, value in ipairs(Offered()) do
@@ -1536,7 +1967,9 @@ function Layout:OrderedList(label, tooltip, read, write, choices, describe, font
         end
         ToggleDropDownMenu(1, nil, menu, add, 0, 0)
     end
-    Script(add, "OnClick", function() Sound(CLICK); OpenMenu() end)
+    local function Offers() return MenuEntries(Offered(), describe, fontOf, Added) end
+    CloseMenuWith(add)
+    Script(add, "OnClick", function() Sound(CLICK); Layout.OpenMenu(add, Offers, OpenGameMenu) end)
 
     local function Sync()
         list = {}
@@ -2308,6 +2741,9 @@ function Layout:Link(item)
     Tooltip(frame, item.title, item.tooltip)
     Tooltip(box, item.title, item.tooltip)
     frame.layoutLink, frame.icon, frame.box = item, icon, box
+    -- One stop: A on the icon selects the address, as a click does.
+    ColumnStop(frame)
+    NoStop(box)
     self:Index(frame, item.title, item.tooltip)
     self:AddRow(LINK_FRAME, frame, { frame, box }, function(top)
         local x = self.left + LABEL_X
@@ -2326,6 +2762,7 @@ function Layout:Status(read)
     local parent = self.parent
     local badge = NewBadge(parent)
     Updater(self, function() badge:Set(read()) end)
+    ColumnStop(badge)
     self:AddRow(STATUS_HEIGHT, badge, { badge }, function(top, x) Put(badge, parent, x + LABEL_X, top) end)
     return badge
 end
@@ -2346,6 +2783,7 @@ function Layout:Badge(label, read, tooltip, hug)
     Tooltip(hit, label, tooltip)
     Updater(self, function() badge:Set(read()) end)
     badge.layoutLabel = caption
+    OneStop(hit, { badge }, caption)
     self:AddRow(ROW_HEIGHT, badge, { hit, badge, caption }, function(top, x)
         PlaceBand(self, hit, top)
         PlaceLabel(self, caption, x, top)
@@ -2384,6 +2822,10 @@ function Layout:Download(label, read, buttonLabel, onClick, tooltip)
         field.layoutGet = get
     end
     Updater(self, Show)
+    -- A on the row is its Download button while the pack is missing.
+    OneStop(hit, { field, button }, caption, nil, function()
+        if field.layoutGet then button:Click() end
+    end)
     -- Found by search, so "voice pack" leads to the list.
     self:Index(field, label, tooltip)
     self:AddRow(ROW_HEIGHT, field, { hit, field, button, caption }, function(top, x)
@@ -2414,6 +2856,7 @@ function Layout:Key(label, read, set, tooltip, labels)
     local field = NewBadge(parent, true)
     Above(field, parent)
     hit.layoutControl, field.layoutHit, field.layoutLabel = field, hit, caption
+    OneStop(hit, { field }, caption)
     Tooltip(hit, label, tooltip)
     Tooltip(field, label, tooltip)
     local layout = self
@@ -2585,6 +3028,11 @@ function Layout:Defaults(onClick, label, tooltip)
     Script(button, "OnClick", onClick)
     Above(button, holder)
     Tooltip(button, label, tooltip)
+    DownToFirstRow(button, function()
+        local rows = {}
+        EachRow(self, function(row) table.insert(rows, row) end)
+        return rows
+    end)
     self.defaults = button
     self.dirty = true
     return button
@@ -2746,6 +3194,8 @@ local function BuildScrollBar(view, parent)
     end
 
     local thumb = CreateFrame("Button", nil, bar)
+    -- A drag the controller cannot make; its cursor scrolls the page to the row it is on.
+    NoStop(thumb)
     thumb:SetWidth(barWidth)
     thumb:SetHeight(MIN_THUMB)
     thumb:SetPoint("TOP", bar, "TOP", 0, 0)

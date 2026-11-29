@@ -8,13 +8,15 @@ import Link from "next/link";
 import { useCallback, useRef, useState } from "react";
 
 import { useLang } from "@/components/LangProvider";
+import { useUiText } from "@/components/UiTextProvider";
+import { fill } from "@/lib/site-text/format";
 import { STAGE_LABELS } from "@/components/contribution-chips";
 import SendersButton from "@/components/SendersButton";
 import { useLocalDates } from "@/components/useLocalDates";
 import type { ClientSummary } from "@/lib/contributions/client";
 import { genderSplit, hasClassSlot, readerSide, wordDiff, type DiffPart } from "@/lib/contributions/compare";
 import type { ContributionStatus } from "@/lib/contributions/contributions";
-import { GENDER_NAMES, otherGender, type ReaderGender } from "@/lib/contributions/gender";
+import { otherGender, readingWord, sexWord, type ReaderGender } from "@/lib/contributions/gender";
 import type { QuestStage } from "@/lib/contributions/query";
 import { langName, localeHref } from "@/lib/lang";
 import { cn } from "@/lib/utils";
@@ -67,10 +69,17 @@ export type CorrectionRow = {
 /**
  * What an accept sends beside the id: the wording it fixes, and the player gender the player's
  * text is for where it splits that wording instead; or that it is another wording. With the
- * moderator's edit of the player's text where there is one.
+ * moderator's edit of the player's text where there is one, and the player tokens they confirmed
+ * our line has wrongly (`drops`).
  */
-type Accept = ({ lineId: string; variant: number; split?: ReaderGender } | { as: "wording" }) & { text?: string };
+type Accept = ({ lineId: string; variant: number; split?: ReaderGender } | { as: "wording" }) & {
+  text?: string;
+  drops?: string[];
+};
 type Extra = Accept | { reason: string };
+
+/** Why a row's request was refused, and the accept to send again without the player tokens it would lose. */
+type Refusal = { message: string; retry?: { accept: Accept; drops: string[] } };
 
 export type CorrectionSource = "quests" | "readables";
 
@@ -86,6 +95,7 @@ export default function CorrectionTable({
   initial: CorrectionRow[];
 }) {
   const when = useLocalDates();
+  const t = useUiText();
   const lang = useLang();
   /**
    * Statuses changed here, with the server's status they were changed from: once a refresh brings
@@ -101,7 +111,7 @@ export default function CorrectionTable({
   const [reasonsOf, setReasonsOf] = useState<Record<number, string>>({});
   /** A long backlog renders a page at a time: every row diffs both texts. */
   const [limit, setLimit] = useState(CORRECTIONS_SHOWN);
-  const [refusals, setRefusals] = useState<Record<number, string>>({});
+  const [refusals, setRefusals] = useState<Record<number, Refusal>>({});
   /** The wording each row is set against, where a moderator picked one other than the closest. */
   const [picked, setPicked] = useState<Record<number, number>>({});
   /** Player texts changed on the server since the page loaded: edited, or a class word put back. */
@@ -124,9 +134,15 @@ export default function CorrectionTable({
       return body ?? {};
     }
     const message = typeof body?.error === "string" ? body.error : "That didn't go through -- try again.";
-    setRefusals((current) => ({ ...current, [id]: message }));
+    const drops = Array.isArray(body?.dropped) ? body.dropped : [];
+    const retry = drops.length > 0 ? { accept: payload as Accept, drops } : undefined;
+    setRefusals((current) => ({ ...current, [id]: { message, retry } }));
     return null;
   }, []);
+
+  /** A refusal's retry is for the accept it answered, so a new pick or edit takes it away, its reason kept. */
+  const forgetRetry = (id: number) =>
+    setRefusals((all) => (all[id]?.retry ? { ...all, [id]: { message: all[id].message } } : all));
 
   // Accepting writes the player's text as the picked wording's, or beside them as another
   // (api/contributions/correction); rejecting and reopening are resolve's plain status flips.
@@ -231,6 +247,8 @@ export default function CorrectionTable({
         const keepAsWording = () => void resolve(row.id, "accepted", { as: "wording", ...editOf(row) });
         const splitAs = (theirsFor: ReaderGender) =>
           void resolve(row.id, "accepted", { lineId: wording.lineId, variant: wording.variant, split: theirsFor, ...editOf(row) });
+        const refusal = refusals[row.id];
+        const retry = refusal?.retry;
         return (
           <div key={row.id} id={`contribution-${row.id}`} className="bs-review-row" data-moved={current !== row.status ? "" : undefined}>
             <div className="bs-who">
@@ -238,7 +256,7 @@ export default function CorrectionTable({
               {row.quest ? (
                 <span className="bs-who-sub">
                   {row.quest.title}{" "}
-                  <a href={wowheadQuestUrl(row.quest.questId)} target="_blank" rel="noreferrer" className="hover:underline">
+                  <a href={wowheadQuestUrl(lang, row.quest.questId)} target="_blank" rel="noreferrer" className="hover:underline">
                     #{row.quest.questId}
                   </a>
                   {row.quest.stage ? ` · ${STAGE_LABELS[row.quest.stage]}` : null}
@@ -249,7 +267,7 @@ export default function CorrectionTable({
             </div>
 
             <div className="min-w-0">
-              <p className="bs-label">{row.wordings.length > 1 ? "Ours now · pick the wording it changes" : "Ours now"}</p>
+              <p className="bs-label">{row.wordings.length > 1 ? t.corrections.pickWording : t.corrections.oursNow}</p>
               {row.wordings.length > 1 ? (
                 <ul className="flex flex-col gap-2">
                   {row.wordings.map((line, index) => (
@@ -259,9 +277,12 @@ export default function CorrectionTable({
                       ) : (
                         <button
                           type="button"
-                          title="Set the player's text against this wording"
+                          title={t.corrections.setAgainst}
                           className="text-muted-foreground hover:text-foreground text-left whitespace-pre-wrap"
-                          onClick={() => setPicked((all) => ({ ...all, [row.id]: index }))}
+                          onClick={() => {
+                            forgetRetry(row.id);
+                            setPicked((all) => ({ ...all, [row.id]: index }));
+                          }}
                         >
                           {line.before}
                         </button>
@@ -277,14 +298,17 @@ export default function CorrectionTable({
             </div>
 
             <div className="min-w-0">
-              <p className="bs-label">Theirs</p>
+              <p className="bs-label">{t.corrections.theirs}</p>
               {editing ? (
                 <textarea
                   className="bs-textarea"
                   value={after}
-                  aria-label="The player's text"
+                  aria-label={t.corrections.playerText}
                   rows={Math.max(3, after.split("\n").length + 1)}
-                  onChange={(event) => setDrafts((all) => ({ ...all, [row.id]: event.target.value }))}
+                  onChange={(event) => {
+                    forgetRetry(row.id);
+                    setDrafts((all) => ({ ...all, [row.id]: event.target.value }));
+                  }}
                 />
               ) : (
                 <Marked parts={diff.after} tone="added" />
@@ -295,19 +319,19 @@ export default function CorrectionTable({
                   disabled={hold}
                   title={
                     classWord
-                      ? "Stop putting this quest's class word back in contributions"
-                      : "This quest names a class as a word of its own, not the reader's class: put the word back in this quest's waiting and future contributions"
+                      ? t.corrections.stopPuttingBack
+                      : t.corrections.putWordBack
                   }
                   className="text-muted-foreground hover:text-foreground mt-1 text-xs underline-offset-2 hover:underline"
                   onClick={() => row.quest && void markClassWord(row.id, row.quest.questId, !classWord)}
                 >
-                  {classWord ? "Class word kept for this quest · undo" : "$c is this quest's own word"}
+                  {classWord ? t.corrections.classWordKept : t.corrections.classWordOwn}
                 </button>
               ) : null}
               {current === "rejected" ? (
                 <ul className="bs-findings">
                   <li className="bs-finding bs-finding-drop">
-                    {(reasonsOf[row.id] ?? row.rejectReason) ? `Rejected: ${reasonsOf[row.id] ?? row.rejectReason}` : "Rejected, no reason given."}
+                    {(reasonsOf[row.id] ?? row.rejectReason) ? fill(t.corrections.rejected, { reason: reasonsOf[row.id] ?? row.rejectReason ?? "" }) : t.corrections.rejectedNoReason}
                   </li>
                 </ul>
               ) : null}
@@ -320,20 +344,20 @@ export default function CorrectionTable({
                     type="button"
                     className="bs-btn"
                     disabled={hold}
-                    title={source === "readables" ? "Take the player's text as this page's words" : "Take the player's text as what this line speaks"}
+                    title={source === "readables" ? t.corrections.takeAsPage : t.corrections.takeAsText}
                     onClick={() => void resolve(row.id, "accepted", fixOf(row))}
                   >
-                    Replace ours
+                    {t.corrections.replaceOurs}
                   </button>
                   {splits && side ? (
                     <button
                       type="button"
                       className="bs-btn"
                       disabled={hold}
-                      title={`Ours for ${GENDER_NAMES[otherGender(side)]} players, theirs for ${GENDER_NAMES[side]} ones:\n${splits[side]}`}
+                      title={fill(t.corrections.splitTitle, { ours: sexWord(t, otherGender(side)), theirs: sexWord(t, side), text: splits[side] })}
                       onClick={() => splitAs(side)}
                     >
-                      Split by gender
+                      {t.corrections.splitByGender}
                     </button>
                   ) : null}
                   {source === "quests" ? (
@@ -343,34 +367,49 @@ export default function CorrectionTable({
                       disabled={hold}
                       title={
                         splits
-                          ? "Keep our text and add the player's beside it: as another wording, or one for each player gender"
-                          : "Keep our text and add the player's as another wording of this moment"
+                          ? t.corrections.addBeside
+                          : t.corrections.addAsWording
                       }
                       onClick={() => (splits ? setKeepingId(chooser ? null : row.id) : keepAsWording())}
                     >
-                      {splits ? "Keep both…" : "Keep both"}
+                      {splits ? t.corrections.keepBothMore : t.corrections.keepBoth}
                     </button>
                   ) : null}
                   <button
                     type="button"
                     className="bs-btn bs-btn-text"
                     disabled={hold}
-                    onClick={() =>
-                      setDrafts(({ [row.id]: open, ...rest }) => (open === undefined ? { ...rest, [row.id]: savedOf(row) } : rest))
-                    }
+                    onClick={() => {
+                      forgetRetry(row.id);
+                      setDrafts(({ [row.id]: open, ...rest }) => (open === undefined ? { ...rest, [row.id]: savedOf(row) } : rest));
+                    }}
                   >
-                    {editing ? "Cancel edit" : "Edit text"}
+                    {editing ? t.corrections.cancelEdit : t.corrections.editText}
                   </button>
                   <button type="button" className="bs-btn bs-btn-text" disabled={hold} onClick={() => setDroppingId(dropping ? null : row.id)}>
-                    Drop…
+                    {t.contributions.dropEllipsis}
                   </button>
                 </>
               ) : (
                 <button type="button" className="bs-btn bs-btn-text" disabled={hold} onClick={() => void resolve(row.id, "new")}>
-                  Reopen
+                  {t.contributions.reopen}
                 </button>
               )}
-              {refusals[row.id] ? <p className="bs-refusal">{refusals[row.id]}</p> : null}
+              {refusal ? <p className="bs-refusal">{refusal.message}</p> : null}
+              {retry && current === "new" ? (
+                <button
+                  type="button"
+                  className="bs-btn"
+                  disabled={hold}
+                  title={fill(t.corrections.acceptWithoutHow, { tokens: retry.drops.join(", ") })}
+                  onClick={() =>
+                    // The text as it now stands: typing, or a class word put back, may have changed it since.
+                    void resolve(row.id, "accepted", { ...retry.accept, text: undefined, ...editOf(row), drops: retry.drops })
+                  }
+                >
+                  {fill(t.corrections.acceptWithout, { tokens: retry.drops.join(", ") })}
+                </button>
+              ) : null}
             </div>
 
             <div className="bs-meta">
@@ -378,27 +417,27 @@ export default function CorrectionTable({
                 {row.client.label} · {row.locale}
                 {row.client.buildNumber ? ` · ${row.client.buildNumber}` : null}
               </span>
-              {row.readerGender ? <span>Theirs read by a {GENDER_NAMES[row.readerGender]} character</span> : null}
-              {wording.readBy.length ? <span>Ours read by {wording.readBy.map((g) => GENDER_NAMES[g]).join(" and ")} characters</span> : null}
+              {row.readerGender ? <span>{fill(t.corrections.theirsReadBy, { gender: sexWord(t, row.readerGender) })}</span> : null}
+              {wording.readBy.length ? <span>{fill(t.corrections.oursReadBy, { who: readingWord(t, wording.readBy) })}</span> : null}
               <span className="inline-flex items-center gap-1">
-                Sent by <SendersButton id={row.id} count={row.count} />
+                {t.contributions.sentBy} <SendersButton id={row.id} count={row.count} />
               </span>
-              <span>Filed {when(row.createdAt)}</span>
+              <span>{fill(t.contributions.filed, { when: when(row.createdAt) })}</span>
               <Link href={localeHref(lang, wording.editHref)} className="underline underline-offset-[3px]">
-                {source === "readables" ? "Open the page" : "Open the line"}
+                {source === "readables" ? t.corrections.openPage : t.corrections.openLine}
               </Link>
             </div>
             {row.body ? (
               <div className="bs-aside">
-                <p className="bs-label">What the player said was wrong</p>
+                <p className="bs-label">{t.corrections.saidWrong}</p>
                 <p className="bs-text">{row.body}</p>
               </div>
             ) : null}
             {chooser ? (
               <div className="bs-reasons bs-choices">
-                <p>Keep both how? A split plays ours to one gender and theirs to the other.</p>
+                <p>{t.corrections.keepBothHow}</p>
                 <button type="button" className="bs-reason" disabled={hold} onClick={keepAsWording}>
-                  As another wording
+                  {t.corrections.asAnotherWording}
                 </button>
                 {(row.readerGender === "m" ? (["m", "f"] as const) : (["f", "m"] as const)).map((side) => (
                   <button
@@ -409,11 +448,11 @@ export default function CorrectionTable({
                     title={chooser[side]}
                     onClick={() => splitAs(side)}
                   >
-                    Theirs for {GENDER_NAMES[side]} players{row.readerGender === side ? " · the reader's gender" : ""}
+                    {fill(row.readerGender === side ? t.corrections.theirsForReader : t.corrections.theirsFor, { gender: sexWord(t, side) })}
                   </button>
                 ))}
                 <button type="button" className="bs-btn bs-btn-text" onClick={() => setKeepingId(null)}>
-                  Cancel
+                  {t.common.cancel}
                 </button>
               </div>
             ) : null}
@@ -437,7 +476,10 @@ export default function CorrectionTable({
       {initial.length > limit ? (
         <div className="px-4 py-3">
           <button type="button" className="bs-btn bs-btn-text" onClick={() => setLimit((shown) => shown + CORRECTIONS_SHOWN)}>
-            Show {Math.min(CORRECTIONS_SHOWN, initial.length - limit)} more of {initial.length - limit}
+            {fill(t.corrections.showMore, {
+              n: Math.min(CORRECTIONS_SHOWN, initial.length - limit),
+              m: initial.length - limit,
+            })}
           </button>
         </div>
       ) : null}

@@ -57,7 +57,7 @@ import {
   type SpeakerRow,
 } from "@/lib/quests/speakers";
 import type { Roster } from "@/lib/voices/roster";
-import { loadRoster } from "@/lib/voices/roster-store";
+import { loadBaseRoster, loadRoster } from "@/lib/voices/roster-store";
 import { asTeam } from "@/lib/teams/acting";
 import { freshOwners, type TeamId } from "@/lib/teams/store";
 
@@ -83,7 +83,7 @@ import { noVoice } from "./speaker";
 import { noteFor, pageNotes } from "./notes";
 import { CONTRIBUTION_COLUMNS, observationMeta, REJECT_REASON_MAX, type Contribution } from "./store";
 import { MAX_BYTES } from "./envelope";
-import { spokenFromTemplate } from "./tokens";
+import { writtenFromTemplate } from "./tokens";
 import { idOnlyResolution } from "./triage";
 
 const COLUMNS = CONTRIBUTION_COLUMNS;
@@ -152,7 +152,10 @@ async function resolvedSpeaker(
     resolution = lookup.resolution;
   }
 
-  return resolution ? speakerFromResolution(resolution, await loadRoster(lang), observed.npcName) : null;
+  if (!resolution) return null;
+  // English's speakers are every English team's, so they are named by its first roster.
+  const roster = lang === BASE_LANG ? await loadBaseRoster() : await loadRoster(lang);
+  return speakerFromResolution(resolution, roster, observed.npcName);
 }
 
 /**
@@ -265,7 +268,7 @@ async function prepareLine(
   // Whichever of the two comes first in the catalogue, as a scan for either would find.
   const text = contribution.text;
   // English's roster, as the lines matched against are English's corpus.
-  const index = indexOf(lines, await loadRoster(BASE_LANG));
+  const index = indexOf(lines, await loadBaseRoster());
   const byId = (index.byPrefix.get(identity.lineId) ?? []).find(
     (l) => l.source === "gossip" && baseLineId(l.lineId) === identity.lineId,
   );
@@ -481,9 +484,9 @@ type MomentRow = Pick<CorpusLine, "lineId" | "playerGender" | "fileName" | "ques
 };
 
 /**
- * A contributed row for a quest moment, as its first version in `lang`. English speaks the
- * template with "adventurer" in place of $N, $C and $R; another language keeps them, as the
- * dump's own translations do, and is what that client showed, so it is `localeText` too.
+ * A contributed row for a quest moment, as its first version in `lang`. Every language keeps $N,
+ * $C and $R, as the dump's text does; another language's is what that client showed, so it is
+ * `localeText` too.
  */
 async function insertLine(
   client: PoolClient,
@@ -504,7 +507,7 @@ async function insertLine(
      on conflict do nothing`,
     [
       row.lineId, lang, row.source, row.questId, row.questTitle, row.playerGender, row.fileName,
-      english ? spokenFromTemplate(template) : template, row.originalText ?? template,
+      english ? writtenFromTemplate(template) : template, row.originalText ?? template,
       english ? null : template, skipReason === null, skipReason,
       userId, noteFor(contributionId),
     ],

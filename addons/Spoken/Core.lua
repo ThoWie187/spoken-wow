@@ -86,6 +86,8 @@ Defaults = {
             -- One switch for every feature addon's Contribute button, since they all hand
             -- the player the same box and a player who does not want one wants none.
             HideButtons = false,
+            -- The chat line inviting English-voice players to rate upcoming voices (Feedback.lua).
+            HideFeedback = false,
         },
         Transcript = {
             Enabled = true,
@@ -126,6 +128,7 @@ Defaults = {
     },
     char = {
         IsPaused = false,
+        IsMuted = false,
     },
 }
 
@@ -520,7 +523,7 @@ function Addon:SetPlayerHost(host)
     -- The subtitles go over the host too, and pass its clicks through.
     if Subtitle.frame then
         self:ApplyHost(Subtitle.frame)
-        Subtitle:Mouse()
+        Subtitle:UpdateControls()
     end
 end
 
@@ -542,7 +545,7 @@ end
 --- DialogueUI. The setting is kept, so installing DialogueUI later brings its window back.
 function Addon:PlayerStyle()
     local style = self:Profile("Frame").Style
-    if style == "none" or style == "classic" then return style end
+    if style == "none" or style == "classic" or Narrators.byId[style] then return style end
     if style == "subtitle" then return "subtitle" end
     if style == "dialogueui" and DialogueUITheme and DialogueUITheme:Available() then return "dialogueui" end
     return "minimal"
@@ -555,8 +558,9 @@ end
 --- What Spoken itself says for a report: its version, the queue, the window and the modules
 --- registered. Each module's own follows it in Options:ShowDiagnostics.
 function Addon:PrintDiagnostics()
-    print(format("Spoken %s, API %d, %d queued, %s", AddonVersion, Spoken.API_VERSION,
-        SoundQueue:GetQueueSize(), SoundQueue:IsPaused() and "paused" or "playing"))
+    print(format("Spoken %s, API %d, %d queued, %s%s", AddonVersion, Spoken.API_VERSION,
+        SoundQueue:GetQueueSize(), SoundQueue:IsPaused() and "paused" or "playing",
+        SoundQueue:IsMuted() and ", muted" or ""))
     print("  " .. (Developer:Call("Describe") or "debug log: no Spoken Developer module"))
     for key, source in Sources:Iterate() do
         print(format("  source %s (%s)", key, source.addon or "?"))
@@ -599,9 +603,13 @@ local function RegisterSlashCommand()
     -- page. The words before the colon are the command's own.
     local function Help()
         local lines = {
-            { "/sp replay", L.BIND_PLAYPAUSE },
-            { "/sp skip", L.BIND_SKIP },
-            { "/sp stopall", L.BIND_STOP },
+            { "/sp replay", L.BIND_STOP_REPLAY },
+            { "/sp pause", L.BIND_PAUSE },
+            { "/sp resume", L.RESUME },
+            { "/sp skip", L.BIND_SKIP_FORWARD },
+            { "/sp previous", L.BIND_SKIP_BACKWARD },
+            { "/sp stopall", L.BIND_EJECT },
+            { "/sp mute on | off", L.BIND_MUTE },
             { "/sp style subtitles | small | large | dialogueui | voice", L.OPT_PLAYER_STYLE },
             { "/sp narrator on | off", L.OPT_SHOW_NARRATOR },
             { "/sp rows 1 | 2", L.TRANSCRIPT_LINES },
@@ -612,6 +620,7 @@ local function RegisterSlashCommand()
         }
         table.insert(lines, { "/sp collect", L.OPT_GATHER })
         table.insert(lines, { "/sp send", L.OPT_GATHER_SHARE })
+        table.insert(lines, { "/sp feedback", L.FEEDBACK_HELP })
         if Developer.provider then table.insert(lines, { "/sp log", "Spoken Developer" }) end
         print("|cff66bbffSpoken|r")
         for _, line in ipairs(lines) do print("  " .. line[1] .. ": " .. line[2]) end
@@ -620,12 +629,27 @@ local function RegisterSlashCommand()
         local command = strlower(strtrim(input or ""))
         local _, _, verb, rest = string.find(command, "^(%S*)%s*(.-)$")
         -- play, pause and stop are the words Bindings.xml and players' macros send: kept.
-        if command == "replay" or command == "play" or command == "pause" or command == "" then
+        if command == "replay" or command == "play" or command == "" then
+            -- A paused line plays on from its sentence; otherwise this is the Stop or Replay button.
+            if SoundQueue:HaltedBy() == "pause" then
+                SoundQueue:ResumeQueue()
+            else
+                SoundQueue:ToggleStopQueue()
+            end
+        elseif command == "pause" then
+            -- On a line kept whole this is Stop, as "pause" always was.
             SoundQueue:TogglePauseQueue()
+        elseif command == "resume" then
+            SoundQueue:ResumeQueue()
         elseif command == "stopall" or command == "stop" then
             SoundQueue:RemoveAllSoundsFromQueue()
         elseif command == "skip" then
             SoundQueue:Skip()
+        elseif command == "previous" or command == "prev" then
+            SoundQueue:Previous()
+        elseif verb == "mute" and (rest == "" or rest == "on" or rest == "off") then
+            if rest == "" then SoundQueue:ToggleMuted() else SoundQueue:SetMuted(rest == "on") end
+            print("Spoken: " .. L.BIND_MUTE .. " " .. (SoundQueue:IsMuted() and L.ON or L.OFF))
         elseif command == "compendium" then
             Options:ToggleCompendium()
         elseif (verb == "narrator" or verb == "words" or verb == "transcript") and (rest == "" or rest == "on" or rest == "off") then
@@ -647,6 +671,8 @@ local function RegisterSlashCommand()
             Options:Open()
         elseif (command == "send" or command == "share") and Gather then
             Spoken:ShowGatherInstructions()
+        elseif command == "feedback" and Feedback then
+            Feedback:Print()
         elseif command == "collect" and Gather then
             Gather:SetEnabled(not Gather:IsEnabled())
             print("Spoken: " .. L.OPT_GATHER .. " " .. (Gather:IsEnabled() and L.ON or L.OFF))
@@ -683,6 +709,7 @@ function Addon:Enable()
     Minimap:Setup()
     Options:Setup()
     RegisterSlashCommand()
+    Narrators:Gather()
 end
 
 -- Said the first time a line waits behind a stop with nothing on screen to show it: with voice
@@ -705,7 +732,7 @@ end
 -- and the "blocked from an action" dialog it raises hangs the client (#165). There the chat line
 -- says it alone.
 function Addon:IsGamepadUI()
-    return GetCVar("InputDeviceInterfaceStyle") == "1"
+    return SpokenLayout.IsGamepadUI()
 end
 
 -- Folders an older release installed, which nothing ships any more: Spoken's own before it was
@@ -893,6 +920,7 @@ loader:SetScript("OnEvent", function(_, ev, name)
         Addon:BuildVoiceList()
         Addon:Enable()
         Addon:RetireOldFolders()
+        Gather:DropSent()
         WatchPausedQueue()
         -- A stop belongs to the line it stopped, which a reload drops, so a session never starts stopped.
         SoundQueue:SetPaused(false)

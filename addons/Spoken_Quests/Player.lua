@@ -60,6 +60,8 @@ function Player:SourceOf(soundData)
     return self.source
 end
 
+local function SpeakerOf(clip) return DataModules:Speaker(clip) end
+
 --- This addon's clips, in queue order.
 function Player:Queued()
     local list = {}
@@ -448,6 +450,14 @@ end
 -- Registration
 --------------------------------------------------------------------------------
 
+local function OnPage(clip)
+    return Addon:IsPageLine(clip)
+end
+
+local function EndsWithWindow(clip)
+    return Addon:EndsWithWindow(clip)
+end
+
 function Player:Setup()
     if self.source then
         return true
@@ -468,8 +478,11 @@ function Player:Setup()
         testBeforeQueue = true,
         -- Its settings follow the profile chosen in Spoken's own settings.
         profiles = function() return Addon.db end,
+        speaker = SpeakerOf,
         -- Printed after Spoken's own by its Show Diagnostics.
         diagnostics = function() Options:PrintDiagnostics() end,
+        onScreen = OnPage,
+        endsWithWindow = EndsWithWindow,
         -- What Spoken's settings show on this part's card: which voice packs are installed.
         packs = function()
             local names = {}
@@ -486,7 +499,10 @@ function Player:Setup()
         order = 2,
         interClipGap = 0.55,
         testBeforeQueue = true,
+        onScreen = OnPage,
+        endsWithWindow = EndsWithWindow,
         profiles = function() return Addon.db end,
+        speaker = SpeakerOf,
         -- The voice packs that hold gossip.
         packs = function()
             local names = {}
@@ -512,6 +528,7 @@ function Player:Setup()
         noNarrator = true,
         testBeforeQueue = true,
         profiles = function() return Addon.db end,
+        speaker = SpeakerOf,
         packs = function()
             local names = {}
             for _, module in DataModules:GetPresentModules() do table.insert(names, module.Title) end
@@ -529,6 +546,10 @@ function Player:Setup()
     Spoken:RegisterCallback("CLIP_STARTED", function(clip)
         if not Player:Owns(clip) then
             return
+        end
+        if clip.source == Player.source and clip.origin ~= "/spq test" then
+            -- A queued or dropped clip was never heard. Manual plays count as heard too.
+            Addon:MarkQuestLineHeard(clip.event, clip.questID)
         end
         Debug:Record("playing", format("Playing %s", clip.path or clip.fileName or "voiceover"))
     end)

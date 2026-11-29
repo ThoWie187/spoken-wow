@@ -84,9 +84,12 @@ export type ActivityDetail = {
   "text.restored": { version: number; from?: number | null };
   /** An undone first translation: the line has no current version in the language any more. */
   "text.retired": { version: number };
+  /** A team's language's player words, each reader's as "name / race"; null where it has none. */
+  "text.player_words": { before: string | null; after: string | null };
   "name.edited": { version: number; name?: string; note?: string | null } & ApiAuditDetail;
   "name.restored": { version: number; from?: number | null };
   "name.retired": { version: number };
+  "name.observed": { version: number; name: string; contribution: number };
   "lexicon.added": { after?: string };
   "lexicon.edited": { before?: string; after?: string };
   "lexicon.removed": { before?: string };
@@ -130,6 +133,7 @@ export type ActivityDetail = {
     npcId: number;
     from: { npcName?: string | null; npcType: string; npcId: number };
   };
+  "npc.direction": { npcName?: string | null; direction?: string | null; inLanguage?: boolean };
   "type.changed": {
     action: string;
     gender?: string | null;
@@ -225,12 +229,12 @@ export type ActivityKind = keyof ActivityDetail;
  * because it cuts takes for as long as the queue runs, so the server counts them per range.
  */
 export const FOLDS = {
-  batch: { parent: "batch.queued", child: "take.generated", key: "batchId", count: null, noun: ["take", "takes"] },
-  marks: { parent: "marks.cleared", child: "take.acked", key: "groupId", count: "count", noun: ["file", "files"] },
-  stops: { parent: "queue.stopped", child: "batch.stopped", key: "groupId", count: "batches", noun: ["batch", "batches"] },
+  batch: { parent: "batch.queued", child: "take.generated", key: "batchId", count: null },
+  marks: { parent: "marks.cleared", child: "take.acked", key: "groupId", count: "count" },
+  stops: { parent: "queue.stopped", child: "batch.stopped", key: "groupId", count: "batches" },
 } as const satisfies Record<
   string,
-  { parent: ActivityKind; child: ActivityKind; key: string; count: string | null; noun: readonly [string, string] }
+  { parent: ActivityKind; child: ActivityKind; key: string; count: string | null }
 >;
 export type Group = keyof typeof FOLDS;
 

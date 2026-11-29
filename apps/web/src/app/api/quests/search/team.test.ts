@@ -11,6 +11,8 @@ import type { CorpusLine } from "@/lib/corpus";
 import type { Lang } from "@/lib/lang";
 
 vi.mock("@/lib/session", () => ({ currentSession: async () => null }));
+// Past Backstage's door, as a maintainer of some other language: still not one who works in these.
+vi.mock("@/lib/backstage", () => ({ backstageDenied: async () => null }));
 
 const { closeDb } = await import("@/lib/db");
 const { audioRelPath } = await import("@/lib/audio");
@@ -45,7 +47,7 @@ async function take(team: string, line: { lineId: string; file: string }, said: 
 
 /** What an ElevenLabs take of `line` speaking `text` carries, as regenerating hashes it. */
 async function hashOf(line: CorpusLine, text: string): Promise<string> {
-  return spokenHash(shapedText(text, lang, line, "elevenlabs", (await currentConfig(lang)).raceTags));
+  return spokenHash(shapedText(text, lang, line, "elevenlabs", (await currentConfig(lang)).raceTags, undefined));
 }
 
 async function override(team: string, line: { lineId: string; file: string; line: CorpusLine }, text: string) {

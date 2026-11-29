@@ -102,7 +102,7 @@ for _, entry in ipairs(stub.nativeMenuEntries) do
         or (entry.kind == "title" and "[" .. entry.text .. "]" or entry.text))
 end
 Expect("...with the same grouped entries", table.concat(nativeShown, "|"),
-    "Stop or Replay|Skip Line|Stop All|Settings|---|[Quests]|Quest settings")
+    "Stop or Replay|Previous Line|Next Line|Stop All|Settings|---|[Quests]|Quest settings")
 local tooltip = _G.GameTooltip
 tooltip:SetText("stale")
 tooltip:Show()
@@ -125,6 +125,25 @@ nativeLdb.OnClick(nativeCompartment, "RightButton")
 stub.Advance(0.06)
 Expect("a hidden minimap button still positions the native menu", stub.nativeMenuAnchor and stub.nativeMenuAnchor[2], nativeButton)
 Expect("...while UIParent keeps ownership visible", stub.nativeMenuOwner, _G.UIParent)
+
+---------------------------------------------------------------- with the controller UI, Spoken's own menu
+Clean()
+env = stub.LoadSpoken(SPOKEN)
+env.Addon:Enable()
+stub.SetNativeMenuAPI(true)
+_G.InputUtil = { IsGamepadUIEnabled = function() return true end }
+local controllerButton = stub.dbIcons.Spoken.button
+stub.ldbObjects.Spoken.OnClick(controllerButton, "RightButton")
+Expect("with the controller UI, the native menu stays closed", stub.openNativeMenu, nil)
+Expect("...and so does the dropdown", stub.openDropDown, nil)
+Expect("...and Spoken's own menu opens", _G.SpokenLayoutMenu ~= nil and _G.SpokenLayoutMenu:IsShown(), true)
+stub.ldbObjects.Spoken.OnClick(controllerButton, "RightButton")
+Expect("...and a second click closes it", _G.SpokenLayoutMenu:IsShown(), false)
+_G.InputUtil = { IsGamepadUIEnabled = function() return false end }
+stub.ldbObjects.Spoken.OnClick(controllerButton, "RightButton")
+Expect("with the mouse UI, the native menu opens again", stub.openNativeMenu ~= nil, true)
+_G.Menu.GetManager():CloseMenus()
+_G.InputUtil = nil
 
 ---------------------------------------------------------------- ...and nothing where there is no frame
 Clean()

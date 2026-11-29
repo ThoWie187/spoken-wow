@@ -22,6 +22,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { BASE_LOCALE, CODES } from "../../pipelines/lib/locales.mjs";
+import { unwrap } from "./changelog.mjs";
 import { parseFrontmatter } from "./frontmatter.mjs";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "../..");
@@ -208,14 +209,12 @@ export function findPack(section, lang, pack, packs = loadPacks()) {
 
 // The oldest Spoken whose lookups each section's packs are built for. Bumped by hand only when a
 // section's lookup format changes; scripts/manager/ refuses to publish past the latest release.
-// Bosses: 3.6.0 has no boss audio, so the pack waits on the release after it.
-export const MIN_SPOKEN = { quests: "3.0.0", places: "3.0.0", readables: "3.0.0", bosses: "3.7.0" };
+// Places, Readables and Bosses: their packs ship Ogg, which a Spoken before 3.13.0 does not play.
+export const MIN_SPOKEN = { quests: "3.0.0", places: "3.13.0", readables: "3.13.0", bosses: "3.13.0" };
 
 // The oldest Spoken that keeps a team's pack (<Pack>_<lang>_<slug>) apart from its language's plain
 // one, as a voice of its own: an older one loads both as one language, and they fight over priority.
-// PLACEHOLDER: the Spoken release that ships team voices sets this to its own version. Until then
-// it is past any release, so scripts/manager/ refuses to publish a team's pack.
-export const MIN_SPOKEN_TEAM = "9999.0.0";
+export const MIN_SPOKEN_TEAM = "3.10.1";
 
 // The folders the manager channel carries, each once: a bundle's folders, else the pack's own.
 export function managerFolders(packs = loadPacks()) {
@@ -284,7 +283,7 @@ export function changelogSection(text, version, release) {
   for (let i = starts[0] + 1; i < lines.length; i++) {
     if (lines[i].startsWith("## ")) { end = i; break; }
   }
-  return lines.slice(starts[0], end).join("\n").trim();
+  return unwrap(lines.slice(starts[0], end).join("\n").trim());
 }
 
 function main([command, ...args]) {
