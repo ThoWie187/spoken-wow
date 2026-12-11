@@ -56,6 +56,8 @@ test-player: ## Run the addons' Lua tests (needs luajit)
 	@[ -n "$(LUA)" ] || { echo "No luajit found: brew install luajit"; exit 1; }
 	@$(LUA) tests/lua/languages_test.lua
 	@$(LUA) tests/lua/text_packs_test.lua
+	@$(LUA) tests/lua/voice_notice_test.lua
+	@$(LUA) tests/lua/content_packs_test.lua
 	@$(LUA) tests/lua/interface_packs_test.lua
 	@$(LUA) tests/lua/interface_strings_test.lua
 	@$(LUA) tests/lua/developer_tooltip_test.lua
@@ -79,6 +81,7 @@ test-player: ## Run the addons' Lua tests (needs luajit)
 	@$(LUA) tests/lua/sound_utils_test.lua
 	@$(LUA) tests/lua/other_sounds_test.lua
 	@$(LUA) tests/lua/background_sound_test.lua
+	@$(LUA) tests/lua/sound_toggle_test.lua
 	@$(LUA) tests/lua/parts_test.lua
 	@$(LUA) tests/lua/settings_ux_test.lua
 	@$(LUA) tests/lua/profile_transfer_test.lua
